@@ -7,7 +7,7 @@ import unittest
 
 from llm_monitor import hash_prompt, hash_text, hash_user_id, hash_value, normalize_text
 from gen_hash_fixtures import PATH, render
-from hash_inputs import JSON_CASES, TEXT_CASES
+from hash_inputs import CLEANED_JSON_CASES, JSON_CASES, TEXT_CASES
 
 HEX64 = r"^[0-9a-f]{64}$"
 
@@ -44,6 +44,13 @@ class TestHashValue(unittest.TestCase):
         from llm_monitor._hashing import canonical_json
         for name, value, canonical in JSON_CASES:
             self.assertEqual(canonical_json(value), canonical, name)
+            self.assertEqual(hash_value(value), hashlib.sha256(canonical.encode("utf-8")).hexdigest(), name)
+
+    def test_values_with_lone_surrogates_hash_as_if_each_were_u_fffd(self):
+        from llm_monitor._hashing import canonical_json
+        from llm_monitor._text import clean
+        for name, value, canonical in CLEANED_JSON_CASES:
+            self.assertEqual(clean(canonical_json(value)), canonical, name)
             self.assertEqual(hash_value(value), hashlib.sha256(canonical.encode("utf-8")).hexdigest(), name)
 
     def test_key_order_never_matters(self):
@@ -92,7 +99,8 @@ class TestFixture(unittest.TestCase):
             data = json.load(f)
         self.assertGreaterEqual(len(data["text"]), 10)
         self.assertGreaterEqual(len(data["json"]), 6)
-        for c in data["text"] + data["json"]:
+        self.assertGreaterEqual(len(data["json_cleaned"]), 2)
+        for c in data["text"] + data["json"] + data["json_cleaned"]:
             self.assertRegex(c["sha256"], HEX64)
         self.assertTrue(math.isfinite(len(data)))
 

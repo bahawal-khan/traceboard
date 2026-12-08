@@ -1,3 +1,4 @@
+import { hashText, hashValue } from "@/lib/hashing";
 import { sanitizeError } from "@/lib/ingest/normalize";
 import { ingestEvent, INGEST_LIMITS, type IngestEvent } from "@/lib/ingest/validate";
 import { eventIdForSpan, parseSpanId, parseTraceId } from "./ids";
@@ -7,9 +8,13 @@ import type { OtlpKeyValue, OtlpSpan, OtlpTraceRequest } from "./schema";
  * OTLP spans -> ingest events (docs/ARCHITECTURE.md section 5). Conventions understood, checked against their official
  * docs in P2.9 (docs/PHASES.md): OpenTelemetry GenAI (`gen_ai.*`; `gen_ai.system` and `gen_ai.usage.prompt_tokens` are
  * deprecated but still emitted by older instrumentors), OpenInference (`openinference.span.kind`, `llm.*`) and OpenLLMetry
- * (`traceloop.span.kind`, `gen_ai.*`). PRIVACY: prompt and completion text attributes (`gen_ai.input.messages`, `input.value`,
- * `llm.input_messages.*`, ...) are never read, so content cannot be stored through this route. Every produced event is
- * validated with the same strict schema as /api/ingest; a span that cannot be made valid is counted as rejected, never half-stored.
+ * (`traceloop.span.kind`, `gen_ai.*`). PRIVACY: no prompt, completion or tool-argument TEXT is ever stored or logged through
+ * this route. Completions and every other text attribute (`gen_ai.output.messages`, `llm.input_messages.*`, ...) are never read.
+ * The only text read is the input of the two span kinds Guard needs, and only to compute a one-way SHA-256 in memory
+ * (`prompt_hash` for LLM spans from `gen_ai.input.messages` or `input.value`; `args_hash` for tool spans from
+ * `gen_ai.tool.call.arguments` or `input.value`), with the same rules as the Python SDK (lib/hashing.ts). Every produced
+ * event is validated with the same strict schema as /api/ingest; a span that cannot be made valid is counted as rejected,
+ * never half-stored.
  */
 export const OTLP_LIMITS = {
   /** The OpenTelemetry batch span processor sends at most 512 spans per export by default. */
@@ -148,6 +153,41 @@ function kindOf(a: Attrs, hasModel: boolean): IngestEvent["kind"] {
   return hasModel ? "llm" : "custom";
 }
 
+/** Longest attribute text that is hashed. Longer input gets NO hash (never a partial one); a request is at most 4 MB anyway. */
+export const MAX_HASH_INPUT_CHARS = 262_144;
+
+/**
+ * One-way digest of an input attribute, or undefined. JSON objects and arrays are hashed as a structured value (so key
+ * order and spacing do not change the hash, which is what makes a model's repeated tool call detectable); any other text,
+ * and JSON that cannot be canonicalised (integers beyond 2^53, nesting beyond the limit), as normalised text. The result
+ * is the same for the same input every time, which is all loop detection needs. Blank text and oversized text give none.
+ */
+function digestOf(raw: string): string | undefined {
+  if (raw.length > MAX_HASH_INPUT_CHARS) return undefined;
+  const t = raw.trimStart();
+  if (t === "") return undefined;
+  if (t[0] === "{" || t[0] === "[") {
+    try {
+      return hashValue(JSON.parse(raw) as unknown);
+    } catch {
+      /* not canonical JSON: hash the text */
+    }
+  }
+  return hashText(raw);
+}
+
+/** The first non-blank string among `keys`, hashed. A present but unhashable first key does not fall through to the next. */
+function inputDigest(a: Attrs, keys: readonly string[]): string | undefined {
+  for (const k of keys) {
+    const v = a.get(k);
+    if (typeof v === "string" && v.trim() !== "") return digestOf(v);
+  }
+  return undefined;
+}
+
+const PROMPT_KEYS = ["gen_ai.input.messages", "input.value"] as const;
+const TOOL_ARGS_KEYS = ["gen_ai.tool.call.arguments", "input.value"] as const;
+
 /** A nanosecond timestamp (string or number) -> BigInt, or null. */
 function nanos(v: unknown): bigint | null {
   try {
@@ -219,6 +259,10 @@ function mapSpan(span: OtlpSpan, service: string | undefined): Mapped {
   const svc = text(service, 36);
   if (svc) tags.push(`svc:${svc}`);
 
+  const kind = kindOf(a, model !== undefined);
+  const promptHash = kind === "llm" ? inputDigest(a, PROMPT_KEYS) : undefined;
+  const argsHash = kind === "tool" ? inputDigest(a, TOOL_ARGS_KEYS) : undefined;
+
   const candidate = {
     event_id: eventIdForSpan(traceId, spanId),
     ts: ts.toISOString(),
@@ -226,7 +270,7 @@ function mapSpan(span: OtlpSpan, service: string | undefined): Mapped {
     span_id: spanId,
     ...(parent ? { parent_id: parent } : {}),
     ...(thread ? { thread_id: thread } : {}),
-    kind: kindOf(a, model !== undefined),
+    kind,
     ...(name ? { name } : {}),
     ...(model ? { model } : {}),
     ...(provider ? { provider } : {}),
@@ -237,6 +281,8 @@ function mapSpan(span: OtlpSpan, service: string | undefined): Mapped {
     ...(ttftMs !== undefined ? { ttft_ms: ttftMs } : {}),
     status: isError ? "error" : "ok",
     ...(error ? { error } : {}),
+    ...(promptHash ? { prompt_hash: promptHash } : {}),
+    ...(argsHash ? { args_hash: argsHash } : {}),
     tags,
   };
   const parsed = ingestEvent.safeParse(candidate);
