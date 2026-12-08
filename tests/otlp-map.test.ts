@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { eventIdForSpan, parseSpanId, parseTraceId, uuidV5 } from "@/lib/otlp/ids";
-import { mapOtlpTraces, OTLP_LIMITS } from "@/lib/otlp/map";
+import { hashText } from "@/lib/hashing";
+import { MAX_HASH_INPUT_CHARS, mapOtlpTraces, OTLP_LIMITS } from "@/lib/otlp/map";
 import { otlpTraceRequest } from "@/lib/otlp/schema";
 import { ingestEvent } from "@/lib/ingest/validate";
 
@@ -219,6 +220,104 @@ describe("privacy", () => {
     const text = JSON.stringify(e);
     for (const s of secrets) expect(text).not.toContain(s);
     expect(e).not.toHaveProperty("content");
-    expect(e).not.toHaveProperty("prompt_hash");
+    // Only a one-way digest of the LLM span's input reaches the event (P2.9b); a tool's arguments and the completion are never used for an LLM span.
+    expect(e.prompt_hash).toBe(hashText(secrets[0]!));
+    expect(e).not.toHaveProperty("args_hash");
+  });
+
+  it("completions are never read: changing them changes nothing", () => {
+    const base = { "gen_ai.operation.name": "chat", "gen_ai.request.model": "m", "gen_ai.input.messages": "hello" };
+    const a = one({ ...base, "gen_ai.output.messages": "ANSWER-ONE", "output.value": "ANSWER-ONE", "gen_ai.completion": "ANSWER-ONE" });
+    const b = one({ ...base, "gen_ai.output.messages": "A completely different answer", "output.value": "x", "gen_ai.completion": "y" });
+    expect(b).toEqual(a);
+  });
+});
+
+/** Digests computed by the PYTHON SDK (hash_value / hash_prompt / hash_text), pinned here: the two languages must agree. */
+const PY = {
+  args: "cdab067e9f3beb32d1252cfd63e492592fecbf591b0d08cadb24bb17f3864246", // hash_value({"b": 1, "a": "x"})
+  messages: "4e79873118cd9be7a1f0308b9cd772950c5410c74ca3fe1ba2626cba009a9237", // hash_prompt([{"role": "user", "content": "hi"}])
+  text: "52cb6b5e4a038af1756708f98afb718a08c75b87b2f03dbee4dd9c8139c15c5e", // hash_text("What is 2+2?")
+  nested: "65821cf706ce57a4e6a952799ed7064bac2719204cf3cca8989adcc685245de4", // hash_value({"city": "Lahore", "units": ["c", "f"], "n": [1, 2, 3]})
+};
+const TOOL = { "gen_ai.operation.name": "execute_tool" };
+const LLM = { "gen_ai.operation.name": "chat", "gen_ai.request.model": "gpt-4o" };
+const HEX64 = /^[0-9a-f]{64}$/;
+
+describe("input hashes for Guard (P2.9b)", () => {
+  it("a tool span's arguments give the same args_hash as the Python SDK, whatever the key order or spacing", () => {
+    expect(one({ ...TOOL, "gen_ai.tool.call.arguments": '{"b":1,"a":"x"}' }).args_hash).toBe(PY.args);
+    expect(one({ ...TOOL, "gen_ai.tool.call.arguments": '{ "a": "x",\n  "b": 1 }' }).args_hash).toBe(PY.args);
+    expect(one({ ...TOOL, "gen_ai.tool.call.arguments": '{"n":[1,2,3],"units":["c","f"],"city":"Lahore"}' }).args_hash).toBe(PY.nested);
+    expect(one({ ...TOOL, "gen_ai.tool.call.arguments": '{"a":"y","b":1}' }).args_hash).not.toBe(PY.args);
+  });
+
+  it("an LLM span's messages give the same prompt_hash as the Python SDK; plain text is hashed as normalised text", () => {
+    expect(one({ ...LLM, "gen_ai.input.messages": '[{"content":"hi","role":"user"}]' }).prompt_hash).toBe(PY.messages);
+    expect(one({ ...LLM, "gen_ai.input.messages": '[ {"role": "user", "content": "hi"} ]' }).prompt_hash).toBe(PY.messages);
+    expect(one({ ...LLM, "input.value": "What is 2+2?" }).prompt_hash).toBe(PY.text);
+    expect(one({ ...LLM, "input.value": "  What   is\n2+2? " }).prompt_hash).toBe(PY.text);
+  });
+
+  it("input.value is the fallback, the GenAI attribute wins, and OpenInference kinds work too", () => {
+    expect(one({ "openinference.span.kind": "TOOL", "input.value": '{"a":"x","b":1}' }).args_hash).toBe(PY.args);
+    expect(one({ "openinference.span.kind": "LLM", "llm.model_name": "m", "input.value": "What is 2+2?" }).prompt_hash).toBe(PY.text);
+    expect(one({ ...TOOL, "gen_ai.tool.call.arguments": '{"a":"x","b":1}', "input.value": '{"other":true}' }).args_hash).toBe(PY.args);
+    expect(one({ ...LLM, "gen_ai.input.messages": "What is 2+2?", "input.value": "something else" }).prompt_hash).toBe(PY.text);
+  });
+
+  it("the same call repeated gives the same args_hash on every span (what loop detection compares)", () => {
+    const args = { ...TOOL, "gen_ai.tool.call.arguments": '{"query":"weather in Lahore"}', "gen_ai.tool.name": "search" };
+    const spans = ["1111111111111111", "2222222222222222", "3333333333333333"].map((spanId) => span(args, { spanId }));
+    const r = mapOtlpTraces(req(spans));
+    expect(r.events).toHaveLength(3);
+    expect(new Set(r.events.map((e) => e.args_hash)).size).toBe(1);
+    expect(r.events[0]!.args_hash).toMatch(HEX64);
+  });
+
+  it("only LLM spans get prompt_hash and only tool spans get args_hash", () => {
+    const text = { "gen_ai.input.messages": "x", "gen_ai.tool.call.arguments": "{}", "input.value": "y" };
+    const llm = one({ ...LLM, ...text });
+    expect(llm).toHaveProperty("prompt_hash");
+    expect(llm).not.toHaveProperty("args_hash");
+    const tool = one({ ...TOOL, ...text });
+    expect(tool).toHaveProperty("args_hash");
+    expect(tool).not.toHaveProperty("prompt_hash");
+    for (const op of ["invoke_agent", "retrieval"]) {
+      const e = one({ "gen_ai.operation.name": op, ...text });
+      expect(e, op).not.toHaveProperty("prompt_hash");
+      expect(e, op).not.toHaveProperty("args_hash");
+    }
+    expect(one({ "traceloop.span.kind": "workflow", ...text })).not.toHaveProperty("args_hash");
+  });
+
+  it("nothing is hashed when there is nothing usable, and that is never a rejection", () => {
+    for (const blank of ["", " ", "\n\t "]) {
+      const e = one({ ...TOOL, "gen_ai.tool.call.arguments": blank, "input.value": "" });
+      expect(e, JSON.stringify(blank)).not.toHaveProperty("args_hash");
+    }
+    expect(one({ ...TOOL })).not.toHaveProperty("args_hash");
+    expect(one({ ...TOOL, "gen_ai.tool.call.arguments": 42 })).not.toHaveProperty("args_hash"); // not text
+    expect(one({ ...LLM, "gen_ai.input.messages": "m".repeat(MAX_HASH_INPUT_CHARS + 1), "input.value": "fallback" })).not.toHaveProperty("prompt_hash"); // no silent fallback either
+    expect(one({ ...LLM, "gen_ai.input.messages": "m".repeat(MAX_HASH_INPUT_CHARS) })).toHaveProperty("prompt_hash");
+  });
+
+  it("JSON that cannot be hashed canonically falls back to the text hash and never throws", () => {
+    const cases = ['{"a":', '{"n":12345678901234567890}', '{"n":1e400}', "[".repeat(50_000), `${"[".repeat(300)}${"]".repeat(300)}`, "{not json}"];
+    for (const raw of cases) {
+      const e = one({ ...TOOL, "gen_ai.tool.call.arguments": raw });
+      expect(e.args_hash, raw.slice(0, 20)).toBe(hashText(raw));
+    }
+  });
+
+  it("lone surrogates in the text still give a digest, identical to a U+FFFD there", () => {
+    expect(one({ ...TOOL, "gen_ai.tool.call.arguments": '{"k":"a\ud800b"}' }).args_hash).toBe(one({ ...TOOL, "gen_ai.tool.call.arguments": '{"k":"a�b"}' }).args_hash);
+  });
+
+  it("the argument text never appears in the event, only the digest", () => {
+    const e = one({ ...TOOL, "gen_ai.tool.call.arguments": '{"password":"hunter2-SECRET"}' });
+    expect(JSON.stringify(e)).not.toContain("hunter2");
+    expect(e.args_hash).toMatch(HEX64);
+    expect(ingestEvent.safeParse(e).success).toBe(true);
   });
 });

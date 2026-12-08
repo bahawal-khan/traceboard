@@ -68,8 +68,11 @@ exporter (1.45.2): its protobuf request is decoded and stored as sent. The Pytho
 * **Mapping.** Span start time becomes the event time; model, provider, input, output and cached tokens, time to first
   chunk, conversation id, agent and tool names are read from the span attributes; status `ERROR` becomes an error. The event
   id is derived from trace id and span id, so exporting the same span twice stores it once. Cost is computed on the server.
-* **Privacy.** Prompt and completion text attributes (`gen_ai.input.messages`, `input.value`, `llm.input_messages.*`, ...) are
-  never read, so content cannot be stored through this endpoint.
+* **Privacy.** No prompt, completion or tool-argument text is stored or logged through this endpoint. Completions and other
+  text attributes (`gen_ai.output.messages`, `llm.input_messages.*`, ...) are never read. The only text that is read is the
+  input of LLM spans (`gen_ai.input.messages`, else `input.value`) and tool spans (`gen_ai.tool.call.arguments`, else
+  `input.value`), and only to compute a one-way SHA-256 in memory (`prompt_hash` / `args_hash`), with the same rules as the
+  Python SDK, so repeated identical tool calls can be detected without keeping what was sent.
 * **Limits.** At most 512 spans per request, 1,000,000 bytes compressed, 4,000,000 bytes decompressed; the same bearer key,
   rate limits and daily quota as the ingest API. Clients should retry only `429`, `502`, `503` and `504`; permanent faults
   are `4xx`.

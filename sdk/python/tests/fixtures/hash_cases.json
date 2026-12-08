@@ -66,6 +66,101 @@
       "value": {
         "a": "x  y"
       }
+    },
+    {
+      "canonical": "{\"a\":3,\"\ue000\":2,\"\ud83d\ude00\":1}",
+      "name": "keys sort by code point, astral last",
+      "sha256": "f3d4db98c3d18f7f8d405f091f7e34be7db621fc83961988c21370340001b0d2",
+      "value": {
+        "a": 3,
+        "\ue000": 2,
+        "\ud83d\ude00": 1
+      }
+    },
+    {
+      "canonical": "{\"k\":\"a\\u0000\\u0001\\u001f\\b\\f\\n\\r\\t\\\"\\\\/\"}",
+      "name": "control characters and quotes are escaped",
+      "sha256": "10774c3de59c4eb6bc25358d3efead476ca6e29c00ba13c6baa8c7efcc10e2e7",
+      "value": {
+        "k": "a\u0000\u0001\u001f\b\f\n\r\t\"\\/"
+      }
+    },
+    {
+      "canonical": "{\"k\":\"\u007f\u2028\u2029\"}",
+      "name": "del and line separators are not escaped",
+      "sha256": "c505e7925e25449388b729897e3b5c9357ba7f7a350aa9fd841b6f9fb0d788f9",
+      "value": {
+        "k": "\u007f\u2028\u2029"
+      }
+    },
+    {
+      "canonical": "[9007199254740991,-9007199254740991]",
+      "name": "largest safe integers",
+      "sha256": "84bad60c1793654a7cdca854230af90af531ecc8f7656e2c7b2bd91890017b37",
+      "value": [
+        9007199254740991,
+        -9007199254740991
+      ]
+    },
+    {
+      "canonical": "{\"\":[],\"a\":{},\"b\":[[],{}]}",
+      "name": "empty key and nested empties",
+      "sha256": "ebd2a3471e6d806407076b5ff21915801accaabda1aa4ad7439cbd0e2647cec7",
+      "value": {
+        "": [],
+        "a": {},
+        "b": [
+          [],
+          {}
+        ]
+      }
+    },
+    {
+      "canonical": "[true,false,null]",
+      "name": "booleans and null",
+      "sha256": "4d0f18de2133118249c26acc481838d4f6bb6bc1de882d99abbd19ae9397e8df",
+      "value": [
+        true,
+        false,
+        null
+      ]
+    },
+    {
+      "canonical": "{\" k \":1,\"\u00e9\":2}",
+      "name": "keys keep their whitespace and sort by code point",
+      "sha256": "02f1909fc4647ca790fc1d06ba7b611b7b9134a3232e7fe138b3d720d4993068",
+      "value": {
+        " k ": 1,
+        "\u00e9": 2
+      }
+    },
+    {
+      "canonical": "[1.5,-0.25,0.5]",
+      "name": "binary fractions format the same",
+      "sha256": "811a5ff0ea78b0ba85da45c5e43260445489d52f945248ce44b1491131d78e01",
+      "value": [
+        1.5,
+        -0.25,
+        0.5
+      ]
+    }
+  ],
+  "json_cleaned": [
+    {
+      "canonical": "{\"k\":\"a\ufffdb\"}",
+      "name": "lone surrogate in a value",
+      "sha256": "da603a749c4397588ce533efdd16b0b8d7162c85ac8c2c5ce918af71f72d0cd3",
+      "value": {
+        "k": "a\ud800b"
+      }
+    },
+    {
+      "canonical": "{\"\ufffd\":1}",
+      "name": "lone surrogate in a key",
+      "sha256": "526085d95c318d0bff4ee6370e3ff0157b443771be9718dd99e14026c3bc5148",
+      "value": {
+        "\udc00": 1
+      }
     }
   ],
   "text": [
@@ -140,6 +235,54 @@
       "name": "only whitespace",
       "normalized": "",
       "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "input": "a\ud83d\ude00b",
+      "name": "surrogate pair is kept",
+      "normalized": "a\ud83d\ude00b",
+      "sha256": "6fba5b2ea783ded096fc2444d540ffbdf49168df30993b155b7efb683313f110"
+    },
+    {
+      "input": "\udc00\ud800",
+      "name": "two lone surrogates, low then high",
+      "normalized": "\ufffd\ufffd",
+      "sha256": "52793f8dc1d85e409f8c88be99d8b31d58f676246340150f406289e04a11151e"
+    },
+    {
+      "input": "a\u3000b\u00a0c",
+      "name": "ideographic and no-break spaces are kept",
+      "normalized": "a\u3000b\u00a0c",
+      "sha256": "63bfc061665e11ce34fc38b034896284948183443ad9fe355f7a4eaa308ff14f"
+    },
+    {
+      "input": "a\u200bb\u2028c\u0085d",
+      "name": "zero width space and line separator are kept",
+      "normalized": "a\u200bb\u2028c\u0085d",
+      "sha256": "bf391dc7e534b3e00272895ba66b28f36307ec5fa76e1f4d98c59d344a108ad7"
+    },
+    {
+      "input": "a\u0000b\u001fc",
+      "name": "control characters other than whitespace are kept",
+      "normalized": "a\u0000b\u001fc",
+      "sha256": "99fdd2a3794d507f172d5ea24ab112f4abd82687e8441699af24977660d3f84f"
+    },
+    {
+      "input": "\ufb01",
+      "name": "nfc not nfkc: ligatures stay",
+      "normalized": "\ufb01",
+      "sha256": "b6554cce8a93f1c8818280e2a768116a79216ad5501a85357d233409db87d340"
+    },
+    {
+      "input": "\u1112\u1161\u11ab",
+      "name": "hangul jamo compose",
+      "normalized": "\ud55c",
+      "sha256": "89233692031a62c60e6ef602b4cd9f3cb52a6dd8013fe9873c36101a7e3920e0"
+    },
+    {
+      "input": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    x                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    y                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    ",
+      "name": "long runs collapse",
+      "normalized": "x y",
+      "sha256": "887fcea6a80333c6c02ae7e79735f0edad8d811f0b61431495f796f4bf6a7c19"
     }
   ]
 }
