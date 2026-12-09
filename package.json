@@ -29,6 +29,10 @@
     "test:db:live": "node scripts/test-db.mjs live",
     "test:db:quota-status": "node scripts/test-db.mjs quota-status",
     "db:ping": "node scripts/db-ping.mjs",
+    "evidence:auth": "node scripts/evidence/auth-save.mjs",
+    "evidence:lag": "node scripts/evidence/live-lag.mjs",
+    "evidence:lcp": "node scripts/evidence/lcp.mjs",
+    "evidence:shots": "node scripts/evidence/shots.mjs",
     "demo:snapshot": "UPDATE_DEMO_SNAPSHOT=1 vitest run --project unit tests/demo-snapshot.test.ts"
   },
   "dependencies": {
@@ -48,6 +52,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.2",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^20",
     "@types/react": "^19",

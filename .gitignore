@@ -38,6 +38,10 @@ next-env.d.ts
 # ---------- tests and reports ----------
 coverage/
 playwright-report/
+
+# ---------- P3.12 evidence tooling: .auth/ holds a LIVE signed-in session, evidence/ holds measurement output ----------
+/.auth/
+/evidence/
 test-results/
 .playwright-mcp/
 .pytest_cache/
