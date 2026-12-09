@@ -5,6 +5,9 @@ import { ctxFromSession } from "@/lib/repo/ctx";
 import { listProjects } from "@/lib/repo/projects";
 import { ProjectsPanel } from "./projects-panel";
 
+// Per-user data: rendered for every request, never prerendered or shared (the response is also private, no-store: next.config.ts).
+export const dynamic = "force-dynamic";
+
 export default async function DashboardPage() {
   // Defence in depth: the proxy protects /dashboard and the layout claims the user slot.
   const ctx = await ctxFromSession();

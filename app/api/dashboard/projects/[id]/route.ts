@@ -3,6 +3,9 @@ import { deleteProject, getProject, renameProject } from "@/lib/repo/projects";
 
 type P = { id: string };
 
+// Per-user answers: never prerendered or shared (the response is also private, no-store: next.config.ts).
+export const dynamic = "force-dynamic";
+
 export const GET = sessionRoute<P>("projects.get", async ({ ctx, params, requestId }) =>
   json({ project: await getProject(ctx, params.id) }, 200, requestId),
 );
