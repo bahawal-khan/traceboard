@@ -229,7 +229,7 @@ describe("the 200 answer", () => {
     expect(Object.keys(body).sort()).toEqual(["baseline", "cursor", "newErrors", "newEvents", "newTraces", "pollMs", "reset", "traces", "truncated"]);
     expect(body).toEqual({ ...result(), pollMs: LIVE_POLL_MS });
     expect(Object.keys(body.traces[0]).sort()).toEqual(Object.keys(trace).sort());
-    expect(LIVE_POLL_MS).toBe(15_000);
+    expect(LIVE_POLL_MS).toBe(2_000);
   });
 
   it("nothing the repo returns beyond the documented fields can reach the client (no spreading)", async () => {
@@ -290,7 +290,7 @@ describe("rate limiting (per signed-in user, per instance)", () => {
     expect(keys).toEqual([ctx.ownerId]);
   });
 
-  it("the real limiter: a burst of 10 passes, the 11th is 429, another user is unaffected, and a few tabs polling every 15 s never hit it", async () => {
+  it("the real limiter: a burst of 10 passes, the 11th is 429, another user is unaffected, and three tabs polling every 2 s never hit it", async () => {
     const real = (clock: { t: number }) => new TokenBucketLimiter({ ...LIVE_RATE, now: () => clock.t });
     const clock = { t: 1_000_000 };
     const lim = real(clock);
@@ -302,13 +302,13 @@ describe("rate limiting (per signed-in user, per instance)", () => {
     m.ctxFromSession.mockResolvedValue({ ...ctx, ownerId: "someone_else" });
     expect((await route(req(), params())).status).toBe(200);
     m.ctxFromSession.mockResolvedValue(ctx);
-    clock.t += 1_000; // one token refills per second
+    clock.t += 1_000; // two tokens refill per second
     expect((await route(req(), params())).status).toBe(200);
 
     const q = { t: 0 };
     const tabsRoute = sessionRoute<{ id: string }>("live.test", createLiveHandler(real(q)));
     for (let poll = 0; poll < 40; poll++) {
-      for (let tab = 0; tab < 5; tab++) expect((await tabsRoute(req(), params())).status).toBe(200);
+      for (let tab = 0; tab < 3; tab++) expect((await tabsRoute(req(), params())).status).toBe(200);
       q.t += LIVE_POLL_MS;
     }
   });

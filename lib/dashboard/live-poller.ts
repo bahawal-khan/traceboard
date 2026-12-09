@@ -27,19 +27,22 @@ import { z } from "zod";
 
 export const LIVE_POLLER = {
   /** Used until the server's `pollMs` is known (it matches LIVE_POLL_MS in lib/http/live-route.ts). */
-  defaultPollMs: 15_000,
+  defaultPollMs: 2_000,
   /** The server's hint is honoured but never below this nor above maxPollMs (a hostile or buggy hint must not make a fast loop). */
-  minPollMs: 5_000,
+  minPollMs: 1_000,
   maxPollMs: 60_000,
   /** Random spread of each delay: delay * (1 +/- jitterFraction). */
   jitterFraction: 0.1,
   requestTimeoutMs: 10_000,
-  /** This many empty answers in a row at the base interval; every further empty answer doubles the delay. */
-  emptyBeforeBackoff: 4,
+  /**
+   * This many empty answers in a row at the base interval; every further empty answer doubles the delay. OFF since P3.12a (the
+   * base is 2 s and a quiet period must not make the first event after it wait 15 to 60 s); the cost bound is idleStopMs instead.
+   */
+  emptyBeforeBackoff: Number.POSITIVE_INFINITY,
   /** Ceiling of the idle back-off and of the error back-off (before jitter). */
   backoffCeilingMs: 60_000,
-  /** No mouse, key, touch or scroll for this long: stop and offer Resume. */
-  idleStopMs: 10 * 60_000,
+  /** No mouse, key, touch or scroll for this long: stop and offer Resume (at a 2 s base that is at most 90 requests). */
+  idleStopMs: 3 * 60_000,
   retryAfterCapMs: 60_000,
   /** Delay before the fresh baseline that follows a 400. */
   rebaselineDelayMs: 1_000,
@@ -104,7 +107,12 @@ export interface LiveResponseLike {
   text(): Promise<string>;
 }
 
+/** Every number in LIVE_POLLER, writable: a caller (the tests) may override some of them for one poller. The page passes none. */
+export type LivePollerConfig = { -readonly [K in keyof typeof LIVE_POLLER]: number };
+
 export interface LivePollerDeps {
+  /** Optional overrides of LIVE_POLLER for this poller only. */
+  config?: Partial<LivePollerConfig>;
   /** The HTTP call (injected so tests need no network). Named fetchFn on purpose. */
   fetchFn: (url: string, init: { signal: AbortSignal; headers: Record<string, string>; cache: "no-store" }) => Promise<LiveResponseLike>;
   setTimeout: (fn: () => void, ms: number) => unknown;
@@ -135,7 +143,7 @@ export function parseRetryAfterMs(raw: string | null): number | null {
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 
 export function createLivePoller(deps: LivePollerDeps) {
-  const L = LIVE_POLLER;
+  const L: LivePollerConfig = { ...LIVE_POLLER, ...deps.config };
   let snap: LiveSnapshot = INITIAL_LIVE_SNAPSHOT;
   const listeners = new Set<() => void>();
 

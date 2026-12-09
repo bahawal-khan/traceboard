@@ -17,11 +17,12 @@ import { projectId } from "@/lib/validation/projects";
  */
 
 /**
- * How often a client should poll when the stream (P3.9) is not available, in milliseconds. A HINT in every answer: the client hook
- * honours it and backs off further when nothing changes. 15 s is the polling fallback in docs/ARCHITECTURE.md (a Hobby function
- * invocation is the scarcest free-tier resource: 2 s polling would be about 1,800 invocations per open view and hour).
+ * How often a client should poll, in milliseconds. A HINT in every answer: the client hook honours it (clamped to 1 s to 60 s).
+ * 2 s (P3.12a, was 15 s): a new event is seen after the server's 1 s settle lag (lib/repo/live.ts) plus a wait of 0 to 2.2 s for
+ * the next poll plus the answer's round trip. That costs about 1,800 Hobby function invocations per open view and hour, bounded
+ * by the client stopping after 3 minutes without interaction (live-poller.ts idleStopMs) and when the tab is hidden.
  */
-export const LIVE_POLL_MS = 15_000;
+export const LIVE_POLL_MS = 2_000;
 
 /**
  * A real cursor is base64url of {"k":"lv","v":1,"s":"<27 chars>","i":"<36 chars>"}: about 130 characters. 200 leaves margin without
@@ -30,12 +31,12 @@ export const LIVE_POLL_MS = 15_000;
 export const LIVE_CURSOR_MAX_CHARS = 200;
 
 /**
- * Per signed-in user, per server instance: a burst of 10 and 1 request per second sustained, so several open tabs polling every
- * 15 s (or a tab that reconnects) never trip it. On serverless every instance has its own memory, so this is a best-effort safety
+ * Per signed-in user, per server instance: a burst of 10 and 2 requests per second sustained, so a few open tabs polling every
+ * 2 s (or a tab that reconnects) never trip it. On serverless every instance has its own memory, so this is a best-effort safety
  * net against a runaway client, NOT a global guarantee (same honesty as lib/ratelimit.ts). The quota and the DB limits are the
  * real bounds.
  */
-export const LIVE_RATE = { burst: 10, refillPerSec: 1, maxKeys: 5_000 } as const;
+export const LIVE_RATE = { burst: 10, refillPerSec: 2, maxKeys: 5_000 } as const;
 export const liveLimiter: RateLimiter = new TokenBucketLimiter(LIVE_RATE);
 
 const cursorParam = z

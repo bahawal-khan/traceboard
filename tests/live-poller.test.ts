@@ -24,7 +24,14 @@ const plain = (o: Record<string, unknown>) => (url: string) =>
 type Handler = (url: string, init: { signal: AbortSignal }) => Promise<LiveResponseLike> | LiveResponseLike;
 const HANG: Handler = () => new Promise<LiveResponseLike>(() => undefined);
 
-function setup(over: { random?: () => number } = {}) {
+/**
+ * The numbers every test below was written against (P3.9a): a 15 s base, idle back-off after four empty answers, 10 minutes to the
+ * idle stop. The shipped numbers changed in P3.12a (2 s base, no idle back-off, 3 minutes), so these tests pin them explicitly and
+ * the describe "shipped defaults (P3.12a)" at the end checks the new ones.
+ */
+const LEGACY = { defaultPollMs: 15_000, minPollMs: 5_000, emptyBeforeBackoff: 4, idleStopMs: 10 * 60_000 } as const;
+
+function setup(over: { random?: () => number; config?: Partial<Record<keyof typeof LIVE_POLLER, number>> } = {}) {
   const t0 = Date.now();
   const calls: { url: string; at: number; signal: AbortSignal }[] = [];
   const script: Handler[] = [];
@@ -43,6 +50,7 @@ function setup(over: { random?: () => number } = {}) {
     isVisible: () => env.visible,
     isOnline: () => env.online,
     endpoint: ENDPOINT,
+    config: over.config ?? LEGACY,
   });
   return {
     poller, calls, env,
@@ -227,7 +235,7 @@ describe("tab visibility and connectivity", () => {
     await h.advance(0);
     h.env.online = false;
     h.poller.notifyEnvironmentChange();
-    await h.advance(LIVE_POLLER.idleStopMs + S);
+    await h.advance(LEGACY.idleStopMs + S);
     h.env.online = true;
     h.poller.notifyEnvironmentChange();
     await h.advance(0);
@@ -285,7 +293,7 @@ describe("idle stop and resume", () => {
   it("stops after 10 minutes without interaction, then sends nothing at all, and shows paused", async () => {
     const h = setup();
     h.poller.start();
-    await h.advance(LIVE_POLLER.idleStopMs + 61 * S);
+    await h.advance(LEGACY.idleStopMs + 61 * S);
     expect(h.poller.getSnapshot().status).toBe("paused");
     const n = h.calls.length;
     expect(vi.getTimerCount()).toBe(0);
@@ -300,7 +308,7 @@ describe("idle stop and resume", () => {
     await h.advance(60 * 60 * S);
     expect(h.poller.getSnapshot().status).toBe("live");
     clearInterval(keep);
-    await h.advance(LIVE_POLLER.idleStopMs + 61 * S);
+    await h.advance(LEGACY.idleStopMs + 61 * S);
     expect(h.poller.getSnapshot().status).toBe("paused");
     const n = h.calls.length;
     h.poller.notifyInteraction();
@@ -314,7 +322,7 @@ describe("idle stop and resume", () => {
     h.setFallback(plain({ cursor: "cur" }));
     h.poller.resume(); // not started: nothing
     h.poller.start();
-    await h.advance(LIVE_POLLER.idleStopMs + 61 * S);
+    await h.advance(LEGACY.idleStopMs + 61 * S);
     expect(h.poller.getSnapshot().status).toBe("paused");
     const n = h.calls.length;
     h.poller.resume();
@@ -647,5 +655,66 @@ describe("helpers", () => {
     expect(parseRetryAfterMs("0")).toBe(0);
     expect(parseRetryAfterMs("999999")).toBe(LIVE_POLLER.retryAfterCapMs);
     for (const bad of [null, "", "-1", "1.5", "1e3", "abc", "Wed, 21 Oct 2026 07:28:00 GMT", "1234567"]) expect(parseRetryAfterMs(bad), String(bad)).toBeNull();
+  });
+});
+
+describe("shipped defaults (P3.12a)", () => {
+  const SHIPPED = {}; // no override: exactly what the page uses
+  it("polls every 2 s (with 10 % jitter) and uses the server hint clamped to [1 s, 60 s]", async () => {
+    expect(LIVE_POLLER.defaultPollMs).toBe(2_000);
+    for (const [pollMs, expected] of [[2_000, 2_000], [30_000, 30_000], [1_000, 1_000], [600_000, 60_000]] as const) {
+      const h = setup({ config: SHIPPED });
+      h.setFallback(plain({ pollMs }));
+      h.poller.start();
+      await h.advance(expected * 2 + 100);
+      expect(h.gaps()[1], String(pollMs)).toBe(expected);
+      h.poller.stop();
+    }
+  });
+  it("never backs off on quiet answers: 80 empty answers in a row are still 2 s apart", async () => {
+    const h = setup({ config: SHIPPED });
+    h.setFallback(plain({ pollMs: 2_000 }));
+    h.poller.start();
+    await h.advance(2_000 * 80 + 200); // inside the 3 minutes to the idle stop
+    const gaps = h.gaps().slice(1);
+    expect(gaps.length).toBeGreaterThanOrEqual(75);
+    expect(new Set(gaps)).toEqual(new Set([2_000]));
+    h.poller.stop();
+  });
+  it("a new event after a long quiet spell is seen within one interval", async () => {
+    const h = setup({ config: SHIPPED });
+    h.setFallback(plain({ pollMs: 2_000 }));
+    h.poller.start();
+    await h.advance(60_000);
+    h.setFallback((url) => ok(url.includes("cursor=") ? answer({ newEvents: 1, pollMs: 2_000 }) : baseline({ pollMs: 2_000 })));
+    await h.advance(2_000);
+    expect(h.poller.getSnapshot().newEvents).toBe(1);
+    h.poller.stop();
+  });
+  it("stops after 3 minutes without interaction and offers Resume; interaction keeps it alive", async () => {
+    expect(LIVE_POLLER.idleStopMs).toBe(180_000);
+    const h = setup({ config: SHIPPED });
+    h.setFallback(plain({ pollMs: 2_000 }));
+    h.poller.start();
+    await h.advance(120_000);
+    h.poller.notifyInteraction();
+    await h.advance(120_000);
+    expect(h.poller.getSnapshot().status).toBe("live");
+    await h.advance(70_000);
+    expect(h.poller.getSnapshot().status).toBe("paused");
+    const before = h.calls.length;
+    await h.advance(60_000);
+    expect(h.calls.length).toBe(before);
+    h.poller.stop();
+  });
+  it("errors still back off exponentially from the 2 s base to the 60 s ceiling", async () => {
+    const h = setup({ config: SHIPPED });
+    h.setFallback(() => res(503));
+    h.poller.start();
+    await h.advance(200_000);
+    const gaps = h.gaps();
+    expect(gaps.slice(0, 5)).toEqual([2_000, 4_000, 8_000, 16_000, 32_000]);
+    expect(Math.max(...gaps)).toBe(60_000);
+    h.poller.stop();
   });
 });
