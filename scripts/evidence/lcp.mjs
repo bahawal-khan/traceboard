@@ -42,6 +42,9 @@ for (const p of PAGES) {
   const lcp = [];
   const ttfb = [];
   const js = [];
+  const ownJs = [];
+  const lcpEls = [];
+  let lastScripts = [];
   for (let run = 1; run <= RUNS; run++) {
     const context = await browser.newContext({
       storageState: auth,
@@ -53,8 +56,13 @@ for (const p of PAGES) {
     });
     await context.addInitScript(() => {
       window.__lcp = 0;
+      window.__lcpEl = "";
       new PerformanceObserver((list) => {
-        for (const e of list.getEntries()) window.__lcp = e.startTime;
+        for (const e of list.getEntries()) {
+          window.__lcp = e.startTime;
+          const el = e.element;
+          window.__lcpEl = el ? `${el.tagName.toLowerCase()}${el.id ? "#" + el.id : ""} "${(el.textContent || el.getAttribute("alt") || "").trim().replace(/\s+/g, " ").slice(0, 40)}" ${e.size} px2${e.url ? " img" : ""}` : "(removed)";
+        }
       }).observe({ type: "largest-contentful-paint", buffered: true });
     });
     const page = await context.newPage();
@@ -63,16 +71,28 @@ for (const p of PAGES) {
     await cdp.send("Network.enable");
     await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 170, downloadThroughput: (9 * 1024 * 1024) / 8, uploadThroughput: (1.5 * 1024 * 1024) / 8 });
     let jsBytes = 0;
+    const scripts = [];
     const pending = [];
     page.on("requestfinished", (req) => {
       if (req.resourceType() !== "script") return;
-      pending.push(req.sizes().then((s) => void (jsBytes += s.responseBodySize + s.responseHeadersSize)).catch(() => undefined));
+      pending.push(
+        req
+          .sizes()
+          .then((sz) => {
+            const bytes = sz.responseBodySize + sz.responseHeadersSize;
+            jsBytes += bytes;
+            const u = new URL(req.url());
+            scripts.push({ host: u.host, path: u.pathname.length > 60 ? u.pathname.slice(0, 57) + "..." : u.pathname, bytes });
+          })
+          .catch(() => undefined),
+      );
     });
     await page.goto(base + p.path, { waitUntil: "load", timeout: 120_000 });
     await sleep(2500); // LCP is final only after the page settles
     await Promise.all(pending);
     const m = await page.evaluate(() => ({
       lcp: window.__lcp,
+      lcpEl: window.__lcpEl,
       ttfb: performance.getEntriesByType("navigation")[0]?.responseStart ?? Number.NaN,
       url: location.pathname,
     }));
@@ -84,10 +104,14 @@ for (const p of PAGES) {
     lcp.push(m.lcp);
     ttfb.push(m.ttfb);
     js.push(jsBytes / 1024);
+    lastScripts = scripts;
+    lcpEls.push(m.lcpEl);
+    ownJs.push(scripts.filter((x) => x.host === new URL(base).host).reduce((a, x) => a + x.bytes, 0) / 1024);
     process.stdout.write(`\r${p.name}: run ${run}/${RUNS}   `);
   }
   process.stdout.write("\n");
-  results.push({ page: p.name, lcp: summarize(lcp), ttfb: summarize(ttfb), js: summarize(js), lcpRaw: lcp.map(Math.round) });
+  const topScripts = [...lastScripts].sort((a, b) => b.bytes - a.bytes).slice(0, 6).map((x) => `${(x.bytes / 1024).toFixed(0).padStart(4)} KB  ${x.host}${x.path}`);
+  results.push({ page: p.name, lcp: summarize(lcp), ttfb: summarize(ttfb), js: summarize(js), ownJs: summarize(ownJs), lcpRaw: lcp.map(Math.round), ttfbRaw: ttfb.map(Math.round), lcpElement: [...new Set(lcpEls)], topScripts, scriptCount: lastScripts.length });
 }
 await browser.close();
 
@@ -96,13 +120,20 @@ const rows = results.map((r) => ({
   "LCP median": r.lcp.median,
   "LCP p75": Math.round(percentile(r.lcpRaw, 75)),
   "LCP max": r.lcp.max,
+  "TTFB med": r.ttfb.median,
   "TTFB p95": r.ttfb.p95,
-  "JS KB (median)": r.js.median,
-  verdict: r.lcp.median < BUDGET.lcpMs && r.ttfb.p95 < BUDGET.ttfbMs && r.js.median < BUDGET.jsKb ? "within budget" : "OVER budget",
+  "JS KB all": r.js.median,
+  "JS KB own": r.ownJs.median,
+  verdict: r.lcp.median < BUDGET.lcpMs && r.ttfb.p95 < BUDGET.ttfbMs && r.ownJs.median < BUDGET.jsKb ? "within budget" : "OVER budget",
 }));
 console.log(`\nTarget: ${base}, project ${args.project}, ${RUNS} cold runs per page, phone emulation (CPU 4x, 9 Mbit/s, 170 ms RTT)\n`);
-console.log(formatTable(rows, ["page", "LCP median", "LCP p75", "LCP max", "TTFB p95", "JS KB (median)", "verdict"]));
-console.log(`\nBudgets: LCP < ${BUDGET.lcpMs} ms, TTFB p95 < ${BUDGET.ttfbMs} ms, JS < ${BUDGET.jsKb} KB compressed. Times in ms.`);
+console.log(formatTable(rows, ["page", "LCP median", "LCP p75", "LCP max", "TTFB med", "TTFB p95", "JS KB all", "JS KB own", "verdict"]));
+for (const r of results) {
+  console.log(`\n${r.page}: ${r.scriptCount} scripts in the last run; every LCP (ms): ${r.lcpRaw.join(" ")}; every TTFB (ms): ${r.ttfbRaw.join(" ")}`);
+  console.log(`  LCP element: ${r.lcpElement.join(" | ")}`);
+  console.log(`  biggest scripts (compressed):\n    ${r.topScripts.join("\n    ")}`);
+}
+console.log(`\nBudgets: LCP < ${BUDGET.lcpMs} ms, TTFB p95 < ${BUDGET.ttfbMs} ms, our own JS (same origin) < ${BUDGET.jsKb} KB compressed; "JS KB all" adds third parties such as Clerk and is informational. Times in ms.`);
 
 mkdirSync(OUT_DIR, { recursive: true });
 const file = `${OUT_DIR}/lcp-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;

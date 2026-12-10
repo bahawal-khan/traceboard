@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { LATENCY_BOUNDS_MS as INGEST_BOUNDS } from "@/lib/ingest/rollup";
 import { clampWindow } from "@/lib/repo/metrics";
 import { TRACE_LIMITS, traceListStatement } from "@/lib/repo/traces";
 import type { Tx } from "@/lib/repo/tenant";
 import {
-  DAYS, DEFAULT_ROWS, HOUR_WEIGHTS, MAX_ROWS, SEED_TAG, UsageError, cleanupWindows, deleteSeed, insertSeed, neededPartitions, parseArgs, planDays,
+  CLEANUP_LOOKBACK_DAYS, DAYS, DEFAULT_ROWS, HOUR_WEIGHTS, MAX_ROWS, LATENCY_BOUNDS_MS, SEED_TAG, UsageError, cleanupWindows, deleteEmptyRollups, deleteSeed, insertSeed, neededPartitions, parseArgs, planDays,
   projectCheck, scope, storageReport,
 } from "../scripts/seed-perf-lib.mjs";
 import { LIST_SQL, SCAN_CAP, listParams, listWindow } from "../scripts/traces-explain-sql.mjs";
@@ -81,12 +82,22 @@ describe("planDays", () => {
 
 describe("the seed statement", () => {
   const stmt = q(insertSeed(rec, { pid: PID, fromIso: "2026-11-21T00:00:00.000Z", toIso: "2026-11-22T00:00:00.000Z", budget: 2_000, hourWeights: HOUR_WEIGHTS.join(",") }));
-  it("writes ONLY the events table, nothing else, and never deletes or updates", () => {
-    expect([...stmt.sql.matchAll(/\binsert into (\w+)/g)].map((m) => m[1])).toEqual(["events"]);
-    expect(stmt.sql).not.toMatch(/\b(delete|update|drop|truncate|alter|grant)\b/i);
+  it("writes ONLY events and the hourly rollups the Overview reads, and never deletes or updates", () => {
+    expect([...stmt.sql.matchAll(/\binsert into (\w+)/g)].map((m) => m[1])).toEqual(["events", "metrics_hourly"]);
+    expect(stmt.sql).not.toMatch(/\b(delete|drop|truncate|alter|grant)\b/i);
+    expect(stmt.sql).not.toMatch(/\bupdate (?!set)(?!metrics_hourly)\w+/i);
+    expect(stmt.sql).not.toContain("metrics_minute");
+  });
+  it("rolls up the way ingest does: shard 0, hour buckets, the same latency bounds, unknown cost counted as 0", () => {
+    expect([...LATENCY_BOUNDS_MS]).toEqual([...INGEST_BOUNDS]);
+    expect(stmt.sql).toContain("0::smallint");
+    expect(stmt.sql).toContain("date_trunc('hour', occurred_at)");
+    expect(stmt.sql).toContain("coalesce((cost_usd * 1000000)::bigint, 0) as cost_micro");
+    expect(stmt.sql).toContain("width_bucket(latency_ms, ?::int[])");
+    expect(stmt.values.at(-1)).toEqual([...LATENCY_BOUNDS_MS]);
   });
   it("binds the project, window, budget, weights and tag; none is part of the text", () => {
-    expect(stmt.values).toEqual([PID, "2026-11-21T00:00:00.000Z", "2026-11-22T00:00:00.000Z", 2_000, HOUR_WEIGHTS.join(","), SEED_TAG]);
+    expect(stmt.values.slice(0, 6)).toEqual([PID, "2026-11-21T00:00:00.000Z", "2026-11-22T00:00:00.000Z", 2_000, HOUR_WEIGHTS.join(","), SEED_TAG]);
     expect(stmt.sql).not.toContain(PID);
     expect(stmt.sql).not.toContain(SEED_TAG);
   });
@@ -105,10 +116,23 @@ describe("the seed statement", () => {
 
 describe("the cleanup statement", () => {
   const stmt = q(deleteSeed(rec, { pid: PID, fromIso: "2026-11-01T00:00:00.000Z", toIso: "2026-11-02T00:00:00.000Z" }));
-  it("is ONE delete on events, fenced by the project AND the tag AND a time window", () => {
-    expect(stmt.sql).toMatch(/^with d as \( delete from events where project_id = \?::uuid and tags @> array\[\?\]::text\[\] and occurred_at >= \?::timestamptz and occurred_at < \?::timestamptz returning 1 \) select count\(\*\)::int as n from d$/);
-    expect(stmt.values).toEqual([PID, SEED_TAG, "2026-11-01T00:00:00.000Z", "2026-11-02T00:00:00.000Z"]);
+  it("deletes from events only, fenced by the project AND the tag AND a time window", () => {
+    expect(stmt.sql).toMatch(/^with d as \( delete from events where project_id = \?::uuid and tags @> array\[\?\]::text\[\] and occurred_at >= \?::timestamptz and occurred_at < \?::timestamptz returning /);
+    expect(stmt.values.slice(0, 4)).toEqual([PID, SEED_TAG, "2026-11-01T00:00:00.000Z", "2026-11-02T00:00:00.000Z"]);
     expect((stmt.sql.match(/delete from/g) ?? []).length).toBe(1);
+  });
+  it("takes the deleted events out of the hourly rollups of the same project, never below zero, shard 0 only", () => {
+    expect([...stmt.sql.matchAll(/\bupdate (\w+)/g)].map((m) => m[1])).toEqual(["metrics_hourly"]);
+    expect(stmt.sql).toContain("m.project_id = ?::uuid and m.shard = 0");
+    expect(stmt.sql).toContain("m.calls >= a.calls");
+    expect(stmt.sql).not.toMatch(/\b(drop|truncate|alter|grant)\b/i);
+    expect(stmt.values.filter((v) => v === PID)).toHaveLength(2);
+    expect(stmt.values).toContainEqual([...LATENCY_BOUNDS_MS]);
+  });
+  it("removes only emptied hourly rollup rows (calls = 0) of one project inside a window", () => {
+    const e = q(deleteEmptyRollups(rec, { pid: PID, fromIso: "F", toIso: "T" }));
+    expect(e.sql).toMatch(/delete from metrics_hourly where project_id = \?::uuid and calls = 0 and bucket >= \?::timestamptz and bucket < \?::timestamptz/);
+    expect(e.values).toEqual([PID, "F", "T"]);
   });
   it("scopes the transaction to exactly the one project", () => {
     const s = q(scope(rec, PID));
@@ -122,6 +146,15 @@ describe("the cleanup statement", () => {
     expect(ws.at(-1)!.toMs).toBeGreaterThanOrEqual(NOW);
     for (let i = 1; i < ws.length; i++) expect(ws[i]!.fromMs).toBe(ws[i - 1]!.toMs);
     expect(ws.every((w) => w.toMs - w.fromMs === 24 * HOUR)).toBe(true);
+  });
+  it("windows reach back far enough to remove a seed run weeks ago, not only a recent one", () => {
+    const ws = cleanupWindows(NOW);
+    expect(CLEANUP_LOOKBACK_DAYS).toBeGreaterThanOrEqual(60);
+    // a seed run 40 days ago wrote events from 54 to 40 days back: every one of them lies in some window
+    for (const ageDays of [54, 47, 40]) {
+      const at = NOW - ageDays * 24 * HOUR;
+      expect(ws.some((w) => at >= w.fromMs && at < w.toMs)).toBe(true);
+    }
   });
   it("the report and the project check only read", () => {
     for (const s of [q(projectCheck(rec, PID)), q(storageReport(rec, PID))]) expect(s.sql).not.toMatch(/\b(insert|update|delete|drop|truncate)\b/i);
@@ -140,7 +173,8 @@ describe("the scripts", () => {
     }
   });
   it("the only DELETE in any script is the fenced one in the lib, and nothing drops or truncates", () => {
-    expect((src["scripts/seed-perf-lib.mjs"]!.match(/delete from/g) ?? []).length).toBe(1);
+    expect((src["scripts/seed-perf-lib.mjs"]!.match(/delete from/g) ?? []).length).toBe(2); // events (tag-fenced) and emptied hourly rollups (calls = 0)
+    expect(src["scripts/seed-perf-lib.mjs"]).toMatch(/delete from metrics_hourly\s+where project_id = \$\{a\.pid\}::uuid and calls = 0/);
     for (const f of ["scripts/seed-perf.mjs", "scripts/explain-traces.mjs", "scripts/traces-explain-sql.mjs"]) expect(src[f], f).not.toMatch(/delete from|\bdrop\s+(table|partition|index)|\btruncate\s+table/i);
     expect(src["scripts/seed-perf.mjs"]).not.toMatch(/\bgrant\b|\balter\b/i);
   });

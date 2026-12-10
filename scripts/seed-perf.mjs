@@ -12,7 +12,7 @@
 import { neon } from "@neondatabase/serverless";
 import { configureLocalNeon } from "../db/neon-local.mjs";
 import {
-  SEED_TAG, HOUR_WEIGHTS, UsageError, cleanupWindows, deleteSeed, existingPartitions, insertSeed, mb, neededPartitions, parseArgs,
+  SEED_TAG, HOUR_WEIGHTS, UsageError, CLEANUP_LOOKBACK_DAYS, cleanupWindows, deleteEmptyRollups, deleteSeed, existingPartitions, insertSeed, mb, neededPartitions, parseArgs,
   planDays, projectCheck, scope, storageReport,
 } from "./seed-perf-lib.mjs";
 
@@ -69,12 +69,15 @@ if (args.cleanup) {
       const r = await one(sql, (t) => deleteSeed(t, { pid, fromIso: new Date(w.fromMs).toISOString(), toIso: new Date(w.toMs).toISOString() }));
       deleted += r.n;
     }
+    const ws = cleanupWindows(nowMs);
+    const r = await one(sql, (t) => deleteEmptyRollups(t, { pid, fromIso: new Date(ws[0].fromMs).toISOString(), toIso: new Date(ws.at(-1).toMs + 3_600_000).toISOString() }));
+    console.log(`Removed ${r.n} hourly rollup rows that the seed alone had filled.`);
   } catch (e) {
     fail(`Cleanup failed (nothing else was touched): ${brief(e)}`);
   }
   const after = await report(sql, "after ");
   console.log(`Deleted ${deleted} seeded events (tag ${SEED_TAG}) of this project. Other rows of the project untouched: ${after.project_rows}.`);
-  if (after.seed_rows !== 0) fail(`${after.seed_rows} seeded rows are still there (older than the cleanup window?).`);
+  if (after.seed_rows !== 0) fail(`${after.seed_rows} seeded rows are still there (older than the cleanup lookback of ${CLEANUP_LOOKBACK_DAYS} days?).`);
   console.log("Note: deleted rows free space inside the partition files but do not shrink them; the size above stays until the partition is dropped by retention.");
   process.exit(0);
 }
