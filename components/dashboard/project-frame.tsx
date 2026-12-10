@@ -26,7 +26,7 @@ export function ProjectFrame({
 }) {
   return (
     <PageShell width="wide">
-      <Link href="/dashboard" className="inline-flex min-h-11 items-center text-sm text-muted-foreground underline underline-offset-4 sm:min-h-0">
+      <Link href="/dashboard" className="inline-flex min-h-11 items-center text-sm text-muted-foreground underline underline-offset-4 sm:min-h-6">
         All projects
       </Link>
       <h1 className="mt-1 truncate text-2xl font-semibold tracking-tight" title={project.name}>

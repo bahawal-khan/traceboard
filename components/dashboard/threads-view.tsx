@@ -187,7 +187,7 @@ function ThreadId({ row, href, stretch }: { row: ThreadRowView; href: string; st
       aria-label={`Open thread ${row.idTitle}`}
       title={row.idTitle}
       className={cn(
-        "block min-h-11 min-w-0 rounded-sm sm:min-h-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+        "block min-h-11 min-w-0 rounded-sm sm:min-h-6 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
         stretch && "after:absolute after:inset-0 after:content-['']",
       )}
     >

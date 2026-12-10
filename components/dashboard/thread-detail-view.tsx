@@ -124,7 +124,7 @@ function TurnLink({ row, stretch }: { row: TurnRowView; stretch?: boolean }) {
       href={row.href}
       aria-label={`Open turn ${row.n}, ${row.rootLabel}, trace ${row.traceIdTitle}`}
       className={cn(
-        "block min-h-11 min-w-0 rounded-sm sm:min-h-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+        "block min-h-11 min-w-0 rounded-sm sm:min-h-6 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
         stretch && "after:absolute after:inset-0 after:content-['']",
       )}
     >

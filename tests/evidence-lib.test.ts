@@ -96,3 +96,14 @@ describe("the evidence tooling can never put a session in git", () => {
     expect(pkg.dependencies["@playwright/test"]).toBeUndefined();
   });
 });
+
+describe("tap targets (P3.12 shots finding)", () => {
+  it("no dashboard link drops its minimum height to 0 on wide screens (WCAG 2.5.8: 24 px)", () => {
+    const files = ["components/dashboard/project-frame.tsx", "components/dashboard/threads-view.tsx", "components/dashboard/thread-detail-view.tsx"];
+    for (const f of files) {
+      const src = readFileSync(f, "utf8");
+      expect(src, f).not.toContain("sm:min-h-0");
+      expect(src, f).toContain("sm:min-h-6");
+    }
+  });
+});
