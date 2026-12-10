@@ -116,7 +116,7 @@ describe("ProjectFrame is the one place the banners are mounted", () => {
   });
   it("every project page loads the notices and hands them to the frame, in parallel with its own data", () => {
     const pages = walk("app/dashboard/projects").filter((f) => f.endsWith("page.tsx"));
-    expect(pages).toHaveLength(6);
+    expect(pages).toHaveLength(7);
     for (const f of pages) {
       const s = read(f);
       expect(s, f).toMatch(/loadProjectNotices\(ctx, id\)/);

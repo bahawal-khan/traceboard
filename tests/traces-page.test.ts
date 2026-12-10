@@ -211,7 +211,7 @@ describe("static checks", () => {
   const sources = ["components/dashboard/traces-view.tsx", "lib/dashboard/traces-view.ts", "app/dashboard/projects/[id]/traces/page.tsx"];
 
   it("the Traces tab sits right after Overview (Threads follows it), and its page exists", () => {
-    expect(PROJECT_NAV_ITEMS.map((i) => i.segment)).toEqual(["", "traces", "threads", "keys"]);
+    expect(PROJECT_NAV_ITEMS.map((i) => i.segment)).toEqual(["", "traces", "threads", "guard", "keys"]);
     expect(PROJECT_NAV_ITEMS[1]).toEqual({ segment: "traces", label: "Traces" });
   });
   it("the page gets data only from getProject and listTracesTolerant with a session context, validates every parameter, and shares one not-found page", () => {

@@ -49,6 +49,7 @@ const resultSchema = z.object({
   content_dropped: z.coerce.number().int().min(0),
   last_viewed_at: z.union([z.date(), z.string()]).nullable(),
   conserve: z.boolean(),
+  kill_switch: z.boolean().default(false),
   usage: z.object({ events: z.coerce.number(), requests: z.coerce.number(), cost_micro: z.coerce.number() }),
   budgets: z.array(
     z.object({
@@ -295,6 +296,7 @@ export class PgEventStore implements EventStore {
                ((select count(*) from cw) - (select count(*) from c))::int as content_dropped,
                (select p.last_viewed_at from projects p where p.id = ${projectId}::uuid) as last_viewed_at,
                coalesce((select value = 'true'::jsonb from app_state where key = 'conserve'), false) as conserve,
+               coalesce((select g.kill_switch from project_guard g where g.project_id = ${projectId}::uuid), false) as kill_switch,
                (select to_jsonb(u) from u) as usage,
                coalesce((select jsonb_agg(jsonb_build_object(
                    'budget_id', bu.budget_id, 'scope', bg.scope, 'period', bg.period, 'limit_usd', bg.limit_usd::text,
@@ -306,7 +308,7 @@ export class PgEventStore implements EventStore {
       inserted: r.inserted,
       contentStored: r.content_stored,
       contentDropped: r.content_dropped,
-      signals: { lastViewedAt: r.last_viewed_at === null ? null : new Date(r.last_viewed_at), conserve: r.conserve },
+      signals: { lastViewedAt: r.last_viewed_at === null ? null : new Date(r.last_viewed_at), conserve: r.conserve, killSwitch: r.kill_switch },
       usage: { events: r.usage.events, requests: r.usage.requests, costMicro: r.usage.cost_micro },
       budgets: r.budgets.map((b) => ({
         budgetId: b.budget_id,

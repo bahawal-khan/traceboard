@@ -11,7 +11,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from .._context import current_ids, get_default_monitor, new_span_id, _error_text
+from .._context import current_ids, gate_call, get_default_monitor, new_span_id, _error_text
 
 CAPTURE_CHARS = 8_192
 
@@ -276,7 +276,16 @@ def begin(monitor_arg: Any, kwargs: Dict[str, Any], provider: str, factory: Call
         if is_raw_call(kwargs):
             return None
         monitor = monitor_arg or get_default_monitor()
-        if monitor is None or not monitor.enabled:
+        if monitor is None:
+            return None
+    except Exception:
+        return None
+    # Guard runs BEFORE the provider call and may raise GuardBlocked (the only exception the SDK lets out). It also covers a
+    # monitor that is disabled (no API key): the local limits need no server.
+    model = kwargs.get("model") if isinstance(kwargs.get("model"), str) else None
+    gate_call(monitor, "llm", "llm", model=model)
+    try:
+        if not monitor.enabled:
             return None
         stream = bool(kwargs.get("stream"))
         hide = prepare(kwargs)

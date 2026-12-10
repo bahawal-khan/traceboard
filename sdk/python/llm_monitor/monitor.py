@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ._config import ENV_API_KEY, USER_AGENT_PREFIX, Config, resolve_config
 from ._events import build_event
+from .guard import Guard, GuardConfig
 from ._queue import BoundedQueue, Item
 from ._redact import make_redactor
 from ._transport import HttpTransport, SendResult
@@ -80,6 +81,8 @@ class _Core(object):
         # event), doubled back towards batch_size after successes.
         self.batch_cap = cfg.batch_size
         self.rand = random.random
+        # Guard (llm_monitor/guard.py) learns the server's verdict from every successful ingest response. Set by the Monitor.
+        self.guard: Optional[Guard] = None
         # Local redaction of captured content AND of the free-text `error` field: the user's redactor first, then the built-in
         # rules. Content only exists with capture_content; `error` is always sent, so its redaction does not depend on capture.
         # (redact_content=False turns the built-in rules off for both; a custom redactor then still applies.)
@@ -91,6 +94,7 @@ class _Core(object):
     def fresh(self) -> "_Core":
         core = _Core(self.cfg, self.transport)
         core.closed = self.closed
+        core.guard = self.guard
         return core
 
     # ---- counters -------------------------------------------------------------------------------------------------
@@ -181,6 +185,8 @@ class _Core(object):
         n_dup = duplicates if isinstance(duplicates, int) and not isinstance(duplicates, bool) else 0
         n_acc = accepted if isinstance(accepted, int) and not isinstance(accepted, bool) else len(batch) - n_rej
         hint = body.get("flush_hint_ms")
+        if self.guard is not None:
+            self.guard.apply_server(body.get("guard"))  # never raises
         with self.cond:
             self.stats["batches_sent"] += 1
             self.stats["events_sent"] += max(0, n_acc - n_dup)
@@ -371,6 +377,10 @@ class Monitor(object):
         self._local_stats["last_error"] = None
         self._local_stats["last_flush_hint_ms"] = None
         self._holder: Optional[_Holder] = None
+        # Guard works with or without a valid platform configuration (its local limits need no server). An invalid `guard`
+        # option raises ValueError HERE, on purpose: a guard that silently does not guard is worse than an error.
+        guard_cfg = GuardConfig.coerce(options.pop("guard", None))
+        self.guard: Optional[Guard] = Guard(guard_cfg) if guard_cfg is not None else None
         self._finalizer: Optional["weakref.finalize"] = None
         self.config_error: Optional[str] = None
         cfg: Optional[Config] = None
@@ -383,7 +393,9 @@ class Monitor(object):
             return
         if transport is None:
             transport = HttpTransport(cfg.ingest_url, cfg.api_key, cfg.timeout_s, "%s/%s" % (USER_AGENT_PREFIX, __version__), cfg.compress)
-        self._holder = _Holder(_Core(cfg, transport))
+        core = _Core(cfg, transport)
+        core.guard = self.guard
+        self._holder = _Holder(core)
         _HOLDERS.add(self._holder)
         self._finalizer = weakref.finalize(self, _finalize, self._holder)
 
@@ -415,6 +427,8 @@ class Monitor(object):
                 snap["queue_size"] = len(core.queue)
                 snap["events_dropped_queue_full"] = core.queue.dropped
             snap["enabled"] = True
+            if self.guard is not None:
+                snap["guard"] = self.guard.snapshot()
             return snap
         except Exception:
             return {"enabled": self.enabled, "errors": 1}
@@ -429,6 +443,8 @@ class Monitor(object):
     def track(self, **fields: Any) -> Optional[str]:
         """Queues one event and returns its event_id (None when disabled or closed). Never raises, never blocks on the network."""
         try:
+            if self.guard is not None:
+                self.guard.record(fields)  # the spend estimate does not depend on the platform being reachable or configured
             if self._holder is None:
                 with self._lock:
                     self._local_stats["events_dropped_disabled"] += 1

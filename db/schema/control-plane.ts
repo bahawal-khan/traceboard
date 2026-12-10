@@ -10,6 +10,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 
@@ -118,11 +119,46 @@ export const alerts = pgTable(
     type: text("type").notNull(),
     severity: text("severity").notNull(),
     message: text("message").notNull(),
+    /**
+     * One alert per cause: `budget:<budget id>:<period key>` or `guard:<trace id>:<reason>`. The unique index below makes the
+     * insert idempotent (a duplicate batch, a retry, two instances) and keeps a budget that stays exceeded from raising an
+     * alert on every ingest. Null only for alerts created by something else.
+     */
+    dedupeKey: text("dedupe_key"),
+    /** Structured facts behind the message (ids, numbers, reason). Metadata only: never prompts, outputs or keys. */
+    data: jsonb("data").notNull().default(sql`'{}'::jsonb`),
+    /** Delivery outcome per channel: null = channel not configured, 'sent' or 'failed'. Written once, after the attempt. */
+    webhookStatus: text("webhook_status"),
+    emailStatus: text("email_status"),
     createdAt: createdAt(),
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
   },
-  (t) => [index("alerts_project_created_idx").on(t.projectId, t.createdAt.desc())],
+  (t) => [
+    index("alerts_project_created_idx").on(t.projectId, t.createdAt.desc()),
+    uniqueIndex("alerts_dedupe_idx").on(t.projectId, t.dedupeKey),
+    check("alerts_severity_check", sql`${t.severity} in ('info','warning','critical')`),
+    check("alerts_webhook_status_check", sql`${t.webhookStatus} is null or ${t.webhookStatus} in ('sent','failed')`),
+    check("alerts_email_status_check", sql`${t.emailStatus} is null or ${t.emailStatus} in ('sent','failed')`),
+  ],
 );
+
+/**
+ * Guard settings of a project: the kill switch and where alerts go. One row per project, created on first use.
+ * Every context in the project may READ it (ingest needs the kill switch and the webhook to deliver an alert); only the
+ * project's owner may WRITE it (RLS policies in the migration), so a leaked ingest key cannot turn the kill switch off or
+ * point the webhook somewhere else. The webhook secret is stored encrypted (AES-256-GCM, bound to the project) and shown once.
+ */
+export const projectGuard = pgTable("project_guard", {
+  projectId: uuid("project_id")
+    .primaryKey()
+    .references(() => projects.id, { onDelete: "cascade" }),
+  killSwitch: boolean("kill_switch").notNull().default(false),
+  killSwitchAt: timestamp("kill_switch_at", { withTimezone: true }),
+  webhookUrl: text("webhook_url"),
+  webhookSecretEnc: text("webhook_secret_enc"),
+  alertEmail: text("alert_email"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 /** Append-only. Owner-scoped (no project_id: it must outlive a deleted project). */
 export const auditLog = pgTable(

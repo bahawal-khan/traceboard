@@ -18,7 +18,8 @@
     "api-keys",
     "api-key-auth",
     "projects",
-    "model-prices"
+    "model-prices",
+    "guard"
   ],
   "jobs": [
     "daily-job",

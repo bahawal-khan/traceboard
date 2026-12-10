@@ -99,6 +99,13 @@
       "when": 1795432800000,
       "tag": "0013_events_received_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796921669309,
+      "tag": "0014_guard_alerts",
+      "breakpoints": true
     }
   ]
 }

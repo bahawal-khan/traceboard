@@ -4,8 +4,8 @@ Open-source LLM observability and evaluation: live traces, cost and latency, age
 It is built to fit the free tiers of Vercel (Hobby) and Neon (Free), with nothing else to run.
 
 **Status: under active development.** Working today: accounts and projects, API keys, the ingest API, the OTLP endpoint,
-the Python SDK, retention and storage protection (a daily job), and the security model below. Not built yet: the dashboard
-views for traces and live data, the Guard, datasets and experiments, judges. Numbers in this README are measured unless it
+the Python SDK, retention and storage protection (a daily job), and the security model below. Not built yet: datasets and
+experiments, judges. Numbers in this README are measured unless it
 says otherwise; anything not measured is not stated.
 
 ## Send data in 2 minutes
@@ -111,7 +111,7 @@ JSON
 Unknown fields are refused (`422`): a client cannot send a cost or a project id; cost is computed on the server from a price
 list. Up to 100 events and 256,000 bytes per request (compressed and decompressed).
 
-* **Success:** `202 {"accepted", "duplicates", "rejected": [{"event_id","reason"}], "guard": {"status","exceeded"}, "flush_hint_ms"}`.
+* **Success:** `202 {"accepted", "duplicates", "rejected": [{"event_id","reason"}], "guard": {"status","exceeded","ttl_s", ...}, "flush_hint_ms"}` (see Guard below).
   Resending a batch is safe: a duplicate is stored once and counted once. Do not resend `rejected` events. `flush_hint_ms`
   tells the client how long to wait before the next flush (1 s while someone watches the project live, 10 to 15 s otherwise,
   60 s when the deployment protects its storage). If the project's daily content cap cut off captured content, the reply also
@@ -120,6 +120,37 @@ list. Up to 100 events and 256,000 bytes per request (compressed and decompresse
   `415` unsupported content type or encoding, `400` invalid JSON, `422` invalid request, `429` rate limited or quota exceeded
   (with `Retry-After`; a daily quota resets at UTC midnight), `503` database unreachable or a partition missing, `500` internal.
   Retry `429`, `5xx` and network errors with backoff; do not retry other `4xx`.
+
+## Guard: budgets, alerts, kill switch
+
+Guard stops a runaway agent and tells you about it. It has two halves.
+
+**In the SDK** (`Monitor(guard=GuardConfig(...))`, Python): before a tool, retrieval or LLM step runs, the SDK checks local limits
+and raises `GuardBlocked` instead of making the call: the same tool with the same arguments more than `max_repeats` times in one
+trace (loop), `max_steps`, `max_depth`, `max_seconds` per trace, and an estimated spend per trace, per process or per UTC day
+(`max_trace_usd`, `max_process_usd`, `max_day_usd`; the estimate uses token counts and the `prices` you give, and
+`strict_budget=True` refuses a model without a price while a local budget is set). `GuardBlocked` is the only exception the
+SDK raises into your code; if TraceBoard cannot be reached the SDK fails open. Every stop sends one `guard.stopped` event.
+
+**On the server**: per project you set budgets (per UTC day or month for the whole project, or per run), each with the action
+`alert` or `block`, a kill switch, an optional signed webhook and an optional email. Every ingest response carries a verdict
+(`status` `ok`, `alert` or `block`, the budgets reached, `reason`, `until`, `ttl_s`). A Guard-enabled SDK reads it and stops
+guarded calls until it expires (at most 5 minutes without a new verdict). Alerts appear in the project's Guard tab, once per cause.
+
+* **Webhooks** are HTTPS only, without credentials or ports other than 443. The host name is resolved on every delivery and
+  refused when any answer is a private, loopback, link-local, carrier-grade NAT or otherwise non-public address (IPv4 and IPv6,
+  including IPv4-mapped forms); the connection goes to the address that passed the check, redirects are not followed, and the
+  timeout is 5 seconds. The body is signed: `X-TraceBoard-Signature: v1=<hex HMAC-SHA256 of "<timestamp>.<body>">` with
+  `X-TraceBoard-Timestamp`; reject timestamps older than 5 minutes. The signing secret is stored encrypted, bound to its
+  project, and shown once (rotate it any time).
+* **Email** uses Resend and is off unless `RESEND_API_KEY` is set (`ALERT_EMAIL_FROM` is optional).
+* Alerts carry metadata only (ids, amounts, a reason code), never prompts, outputs or text typed by the client. A project raises
+  at most 50 alerts per day, and alerts older than 30 days are deleted.
+
+Known limits: a verdict is only learned by the SDK with its next report, so a few calls can slip through until then; after a
+server block expires, calls pass until the next report, which blocks again while the project is still over budget; the server
+remembers a budget block for 60 seconds per instance, so a cold instance can answer `ok` once until the next costly event; the
+kill switch and budgets only stop clients that run the Guard-enabled SDK (any other client only produces alerts).
 
 ## Limits, retention and storage (free-tier budget)
 

@@ -15,6 +15,9 @@ export const QUOTAS = {
   ingestRequestsPerDayPerProject: 3_000,
   projectsPerUser: 2,
   keysPerProject: 5,
+  /** Guard (P4): budgets a project may define, and the alerts the ingest path may raise for it per UTC day. */
+  budgetsPerProject: 10,
+  alertsPerProjectPerDay: 50,
   contentCaptureBytesPerEvent: 2_048,
   experimentBudgetUsdMax: 2,
   dailyEvalSpendUsdPerProject: 5,

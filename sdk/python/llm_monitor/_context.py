@@ -19,16 +19,20 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
+from ._hashing import hash_value
+from .guard import GuardBlocked
+
 _DEFAULT: Dict[str, Any] = {"monitor": None}
 
 
 class _Frame(object):
-    __slots__ = ("trace_id", "span_id", "thread_id")
+    __slots__ = ("trace_id", "span_id", "thread_id", "depth")
 
-    def __init__(self, trace_id: str, span_id: str, thread_id: Optional[str]) -> None:
+    def __init__(self, trace_id: str, span_id: str, thread_id: Optional[str], depth: int = 0) -> None:
         self.trace_id = trace_id
         self.span_id = span_id
         self.thread_id = thread_id
+        self.depth = depth  # number of spans above this one in the trace (a root span is 0)
 
 
 _CURRENT: "contextvars.ContextVar[Optional[_Frame]]" = contextvars.ContextVar("llm_monitor_span", default=None)
@@ -60,6 +64,25 @@ def current_ids() -> Dict[str, str]:
     if frame.thread_id:
         out["thread_id"] = frame.thread_id
     return out
+
+
+def current_frame() -> Optional[_Frame]:
+    """The current span's frame (trace id, span id, thread id, depth), or None outside any span."""
+    return _CURRENT.get()
+
+
+def gate_call(monitor: Any, kind: str, name: str, model: Optional[str] = None, args_hash: Optional[str] = None) -> None:
+    """Guard check for a step that is about to start as a CHILD of the current span (an instrumented provider call).
+    Raises GuardBlocked when Guard stops it; does nothing without a monitor or without a configured Guard."""
+    guard = getattr(monitor, "guard", None) if monitor is not None else None
+    if guard is None:
+        return
+    frame = _CURRENT.get()
+    guard.check(
+        monitor, kind=kind, name=name, args_hash=args_hash, trace_id=frame.trace_id if frame else None,
+        depth=(frame.depth + 1) if frame else 0, model=model, parent_id=frame.span_id if frame else None,
+        thread_id=frame.thread_id if frame else None,
+    )
 
 
 def _error_text(exc: BaseException) -> str:
@@ -105,12 +128,43 @@ class Span(object):
                 self.thread_id = self.thread_id or self._parent.thread_id
             elif self.trace_id is None:
                 self.trace_id = new_trace_id()
-            self._token = _CURRENT.set(_Frame(self.trace_id, self.span_id, self.thread_id))
+        except Exception:
+            pass
+        self._guard()  # may raise GuardBlocked: before anything is started, so no frame is left behind
+        try:
+            depth = (self._parent.depth + 1) if self._parent is not None else 0
+            self._token = _CURRENT.set(_Frame(self.trace_id, self.span_id, self.thread_id, depth))
             self._ts = datetime.now(timezone.utc)
             self._t0 = time.perf_counter()
         except Exception:
             pass
         return self
+
+    def _guard(self) -> None:
+        """Guard check for tool, retrieval and llm spans. Only GuardBlocked escapes; any other failure fails open."""
+        try:
+            monitor = self._monitor or get_default_monitor()
+            guard = getattr(monitor, "guard", None) if monitor is not None else None
+            if guard is None or self.trace_id is None:
+                return
+            args_hash = None
+            if self.kind == "tool" or self.kind == "retrieval":
+                if self.fields.get("args_hash") is not None:
+                    args_hash = self.fields["args_hash"]
+                elif self.fields.get("args") is not None:
+                    try:
+                        args_hash = hash_value(self.fields["args"])
+                    except Exception:
+                        args_hash = None
+            guard.check(
+                monitor, kind=self.kind, name=self.name, args_hash=args_hash, trace_id=self.trace_id,
+                depth=(self._parent.depth + 1) if self._parent is not None else 0, model=self.fields.get("model"),
+                parent_id=self._parent.span_id if self._parent is not None else None, thread_id=self.thread_id,
+            )
+        except GuardBlocked:
+            raise
+        except Exception:
+            pass
 
     def __exit__(self, exc_type: Any, exc: Optional[BaseException], tb: Any) -> bool:
         try:
