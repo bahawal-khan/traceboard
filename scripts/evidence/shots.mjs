@@ -46,7 +46,11 @@ async function firstDetailPath(listPath, hrefPart) {
   const page = await context.newPage();
   await page.goto(base + listPath, { waitUntil: "load" });
   await sleep(800);
-  const href = await page.evaluate((part) => [...document.querySelectorAll("a[href]")].map((a) => a.getAttribute("href")).find((h) => h && h.includes(part) && !h.includes("?")) ?? null, hrefPart);
+  // The list's own links carry a query (?range=...): keep only the path, and skip the list itself and its pager links.
+  const href = await page.evaluate((part) => {
+    const paths = [...document.querySelectorAll("a[href]")].map((a) => (a.getAttribute("href") ?? "").split("?")[0]);
+    return paths.find((h) => h.includes(part) && !h.endsWith(part.replace(/\/$/, ""))) ?? null;
+  }, hrefPart);
   await context.close();
   return href;
 }
@@ -104,7 +108,7 @@ for (const pg of pages) {
           .map((el) => `${el.tagName.toLowerCase()}${el.className && typeof el.className === "string" ? "." + el.className.split(/\s+/)[0] : ""}`);
         const small = [...document.querySelectorAll("a[href], button, input, select, textarea, [role=button]")]
           .map((el) => ({ el, r: el.getBoundingClientRect(), cs: getComputedStyle(el) }))
-          .filter(({ r, cs }) => r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none" && (r.width < 24 || r.height < 24))
+          .filter(({ r, cs }) => r.width > 2 && r.height > 2 && cs.visibility !== "hidden" && cs.display !== "none" && (r.width < 24 || r.height < 24)) // 1x1 = visually hidden control (its label is the target)
           .filter(({ el }) => !(el.tagName === "A" && el.closest("p, li, span, td") && el.textContent.trim().length > 0 && getComputedStyle(el).display === "inline")) // inline text links are exempt (WCAG 2.5.8)
           .slice(0, 5)
           .map(({ el, r }) => `${el.tagName.toLowerCase()} ${Math.round(r.width)}x${Math.round(r.height)} "${(el.textContent || el.getAttribute("aria-label") || "").trim().slice(0, 24)}"`);
