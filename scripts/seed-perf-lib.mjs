@@ -2,6 +2,8 @@
 // No environment access, no database access: tests/seed-perf.test.ts covers all of it.
 
 /** Every seeded row carries this tag; cleanup deletes by (project, tag) and nothing else. */
+/** Same bounds as lib/ingest/rollup.ts (tests/seed-perf.test.ts pins them equal): the rollup histogram the seed writes must match what ingest would have written. */
+export const LATENCY_BOUNDS_MS = [50, 100, 200, 400, 800, 1600, 3200, 6400, 12800, 25600, 51200];
 export const SEED_TAG = "perf-seed-v1";
 export const DEFAULT_ROWS = 30_000;
 /** 200k rows is about 200 MB of the 1 GB free database; refuse anything larger than a margin run needs. */
@@ -107,6 +109,8 @@ export const existingPartitions = (t) =>
  * Inserts exactly `budget` events (whole traces of 1 to 12 spans, the last one cut to fit) with start times inside
  * [from, to) shaped by the hour-of-day curve. Roughly: 5 % orphan traces (no span without a parent), 7 % traces with a failed
  * span, 8 % of LLM spans on an unpriced model (no cost), about 62 % of non-root spans are LLM calls. Every row is tagged.
+ * Also adds the same events to `metrics_hourly` (shard 0, additive upsert, the way ingest does), in the SAME statement, because the
+ * Overview reads rollups and not events: without them a seeded project shows the empty state. Minute rollups are not seeded.
  * Runs as app_rw through the tenant policy (the same door as ingest); returns one row `{ n }`.
  */
 export const insertSeed = (t, a) =>
@@ -187,6 +191,48 @@ export const insertSeed = (t, a) =>
              start_at + ((k - 1) * (50 + floor(r_off * 350)::int)) * interval '1 millisecond',
              start_at + ((k - 1) * (50 + floor(r_off * 350)::int)) * interval '1 millisecond' + interval '1 second'
         from s4 cross join w
+      returning occurred_at, model, status, input_tokens, output_tokens, latency_ms, coalesce((cost_usd * 1000000)::bigint, 0) as cost_micro
+    ), ev as (
+      select occurred_at, coalesce(model, '') as model, status = 'error' as is_err, coalesce(input_tokens, 0) as it,
+             coalesce(output_tokens, 0) as ot, cost_micro, latency_ms,
+             case when latency_ms is null then null else width_bucket(latency_ms, ${LATENCY_BOUNDS_MS}::int[]) end as lb
+        from ins
+    ), h as (
+      insert into metrics_hourly (project_id, bucket, model, shard, calls, input_tokens, output_tokens, cost_micro, errors, lat_sum_ms,
+                                  lat_b0, lat_b1, lat_b2, lat_b3, lat_b4, lat_b5, lat_b6, lat_b7, lat_b8, lat_b9, lat_b10, lat_b11)
+      select (select pid from w), date_trunc('hour', occurred_at), model, 0::smallint, count(*)::int, sum(it), sum(ot), sum(cost_micro),
+             (count(*) filter (where is_err))::int, coalesce(sum(latency_ms), 0),
+             (count(*) filter (where lb = 0))::int,
+                 (count(*) filter (where lb = 1))::int,
+                 (count(*) filter (where lb = 2))::int,
+                 (count(*) filter (where lb = 3))::int,
+                 (count(*) filter (where lb = 4))::int,
+                 (count(*) filter (where lb = 5))::int,
+                 (count(*) filter (where lb = 6))::int,
+                 (count(*) filter (where lb = 7))::int,
+                 (count(*) filter (where lb = 8))::int,
+                 (count(*) filter (where lb = 9))::int,
+                 (count(*) filter (where lb = 10))::int,
+                 (count(*) filter (where lb = 11))::int
+        from ev
+       group by date_trunc('hour', occurred_at), model
+       order by date_trunc('hour', occurred_at), model
+      on conflict (project_id, bucket, model, shard) do update set
+        calls = metrics_hourly.calls + excluded.calls, input_tokens = metrics_hourly.input_tokens + excluded.input_tokens,
+        output_tokens = metrics_hourly.output_tokens + excluded.output_tokens, cost_micro = metrics_hourly.cost_micro + excluded.cost_micro,
+        errors = metrics_hourly.errors + excluded.errors, lat_sum_ms = metrics_hourly.lat_sum_ms + excluded.lat_sum_ms,
+        lat_b0 = metrics_hourly.lat_b0 + excluded.lat_b0,
+        lat_b1 = metrics_hourly.lat_b1 + excluded.lat_b1,
+        lat_b2 = metrics_hourly.lat_b2 + excluded.lat_b2,
+        lat_b3 = metrics_hourly.lat_b3 + excluded.lat_b3,
+        lat_b4 = metrics_hourly.lat_b4 + excluded.lat_b4,
+        lat_b5 = metrics_hourly.lat_b5 + excluded.lat_b5,
+        lat_b6 = metrics_hourly.lat_b6 + excluded.lat_b6,
+        lat_b7 = metrics_hourly.lat_b7 + excluded.lat_b7,
+        lat_b8 = metrics_hourly.lat_b8 + excluded.lat_b8,
+        lat_b9 = metrics_hourly.lat_b9 + excluded.lat_b9,
+        lat_b10 = metrics_hourly.lat_b10 + excluded.lat_b10,
+        lat_b11 = metrics_hourly.lat_b11 + excluded.lat_b11
       returning 1
     )
     select count(*)::int as n from ins`;
@@ -195,22 +241,83 @@ export const insertSeed = (t, a) =>
  * Deletes seeded events of ONE project inside a time window, in a single statement. Three independent fences: the explicit
  * project predicate, the tag predicate, and (as the migrator role, which has no DELETE policy of its own on events) the
  * tenant_isolation policy scoped to this one project by the caller's set_config. Returns one row `{ n }`.
+ * The same statement takes the deleted events back out of the project's hourly rollups (the exact inverse of what insertSeed
+ * added, so rollups of real events in the same hour stay correct). A rollup row that cannot absorb the subtraction (for example a
+ * seed written before the seed wrote rollups) is left as it is, never driven negative.
  */
 export const deleteSeed = (t, a) =>
   t`with d as (
       delete from events
        where project_id = ${a.pid}::uuid and tags @> array[${SEED_TAG}]::text[]
          and occurred_at >= ${a.fromIso}::timestamptz and occurred_at < ${a.toIso}::timestamptz
+      returning occurred_at, model, status, input_tokens, output_tokens, latency_ms, coalesce((cost_usd * 1000000)::bigint, 0) as cost_micro
+    ), ev as (
+      select occurred_at, coalesce(model, '') as model, status = 'error' as is_err, coalesce(input_tokens, 0) as it,
+             coalesce(output_tokens, 0) as ot, cost_micro, latency_ms,
+             case when latency_ms is null then null else width_bucket(latency_ms, ${LATENCY_BOUNDS_MS}::int[]) end as lb
+        from d
+    ), a as (
+      select date_trunc('hour', occurred_at) as bucket, model, count(*)::int as calls, sum(it) as it, sum(ot) as ot, sum(cost_micro) as cost_micro,
+             (count(*) filter (where is_err))::int as errors, coalesce(sum(latency_ms), 0) as lat_sum,
+             (count(*) filter (where lb = 0))::int as b0,
+             (count(*) filter (where lb = 1))::int as b1,
+             (count(*) filter (where lb = 2))::int as b2,
+             (count(*) filter (where lb = 3))::int as b3,
+             (count(*) filter (where lb = 4))::int as b4,
+             (count(*) filter (where lb = 5))::int as b5,
+             (count(*) filter (where lb = 6))::int as b6,
+             (count(*) filter (where lb = 7))::int as b7,
+             (count(*) filter (where lb = 8))::int as b8,
+             (count(*) filter (where lb = 9))::int as b9,
+             (count(*) filter (where lb = 10))::int as b10,
+             (count(*) filter (where lb = 11))::int as b11
+        from ev
+       group by date_trunc('hour', occurred_at), model
+    ), u as (
+      update metrics_hourly m
+         set calls = m.calls - a.calls, input_tokens = m.input_tokens - a.it, output_tokens = m.output_tokens - a.ot,
+             cost_micro = m.cost_micro - a.cost_micro, errors = m.errors - a.errors, lat_sum_ms = m.lat_sum_ms - a.lat_sum,
+             lat_b0 = m.lat_b0 - a.b0,
+             lat_b1 = m.lat_b1 - a.b1,
+             lat_b2 = m.lat_b2 - a.b2,
+             lat_b3 = m.lat_b3 - a.b3,
+             lat_b4 = m.lat_b4 - a.b4,
+             lat_b5 = m.lat_b5 - a.b5,
+             lat_b6 = m.lat_b6 - a.b6,
+             lat_b7 = m.lat_b7 - a.b7,
+             lat_b8 = m.lat_b8 - a.b8,
+             lat_b9 = m.lat_b9 - a.b9,
+             lat_b10 = m.lat_b10 - a.b10,
+             lat_b11 = m.lat_b11 - a.b11
+        from a
+       where m.project_id = ${a.pid}::uuid and m.shard = 0 and m.bucket = a.bucket and m.model = a.model
+         and m.calls >= a.calls and m.input_tokens >= a.it and m.output_tokens >= a.ot and m.cost_micro >= a.cost_micro
+         and m.errors >= a.errors and m.lat_sum_ms >= a.lat_sum
+      returning 1
+    )
+    select count(*)::int as n from d`;
+
+/**
+ * Removes the hourly rollup rows of ONE project that the subtraction above emptied (calls = 0, so no real event is behind them).
+ * Rows with any event left are never touched. Window = the whole cleanup range; returns one row `{ n }`.
+ */
+export const deleteEmptyRollups = (t, a) =>
+  t`with d as (
+      delete from metrics_hourly
+       where project_id = ${a.pid}::uuid and calls = 0 and bucket >= ${a.fromIso}::timestamptz and bucket < ${a.toIso}::timestamptz
       returning 1
     ) select count(*)::int as n from d`;
 
 export const scope = (t, pid) => t`select set_config('app.owner_id', '', true), set_config('app.project_ids', ${pid}, true)`;
 
-/** Windows used by cleanup: one statement per slice so a delete never runs long; covers everything the seed can have written. */
-export function cleanupWindows(nowMs) {
+/** How far back cleanup looks. A seed ends at the moment it ran and spans DAYS days, so a seed run weeks ago sits entirely outside a window that only reaches DAYS back from now. */
+export const CLEANUP_LOOKBACK_DAYS = 90;
+
+/** Windows used by cleanup: one statement per slice so a delete never runs long; covers everything a seed run within the lookback can have written. */
+export function cleanupWindows(nowMs, lookbackDays = CLEANUP_LOOKBACK_DAYS) {
   const out = [];
-  const start = nowMs - (DAYS + 2) * 24 * HOUR;
-  for (let i = 0; i < DAYS + 3; i++) out.push({ fromMs: start + i * 24 * HOUR, toMs: start + (i + 1) * 24 * HOUR });
+  const start = nowMs - (lookbackDays + 2) * 24 * HOUR;
+  for (let i = 0; i < lookbackDays + 3; i++) out.push({ fromMs: start + i * 24 * HOUR, toMs: start + (i + 1) * 24 * HOUR });
   return out;
 }
 
