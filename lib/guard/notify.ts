@@ -12,7 +12,7 @@ export interface NotifierDeps {
   record: (ctx: ApiKeyCtx, outcomes: readonly DeliveryOutcome[]) => Promise<void>;
   decryptSecret: (payload: string, projectId: string) => string;
   sendWebhook: (url: string, secret: string, event: { id: string; type: string; body: unknown }) => Promise<SendOutcome>;
-  /** null when alert emails are not enabled on this deployment. */
+  /** null, or an outcome with reason "disabled", when alert emails are not enabled on this deployment. */
   sendEmail: ((to: string, draft: AlertDraft) => Promise<EmailOutcome>) | null;
   log: Logger;
   now?: () => number;
@@ -54,8 +54,9 @@ export function createAlertNotifier(deps: NotifierDeps) {
         }
         if (targets.alertEmail && deps.sendEmail) {
           const r = await deps.sendEmail(targets.alertEmail, a.draft);
-          email = r.ok ? "sent" : "failed";
-          if (!r.ok) deps.log.warn("alert email failed", { projectId, reason: r.reason, status: r.status });
+          const off = !r.ok && r.reason === "disabled";
+          email = off ? null : r.ok ? "sent" : "failed";
+          if (!r.ok && !off) deps.log.warn("alert email failed", { projectId, reason: r.reason, status: r.status });
         }
         if (webhook || email) outcomes.push({ id: a.id, webhook, email });
       }

@@ -77,6 +77,13 @@ describe("alert notifier", () => {
     expect(deps.record).not.toHaveBeenCalled();
   });
 
+  it("an email that reports itself disabled records nothing and is not logged as a failure", async () => {
+    const { deps, notify, logs } = setup({ sendEmail: vi.fn(async () => ({ ok: false as const, reason: "disabled" as const })) }, (d) => ({ raised: [{ id: "a1", createdAt: "x", draft: d[0]! }], targets: targets({ alertEmail: "me@example.com" }) }));
+    await notify(ctx, [draft()]);
+    expect(deps.record).not.toHaveBeenCalled();
+    expect(logs.join("\n")).not.toContain("alert email failed");
+  });
+
   it("never throws: a failing database is logged and swallowed", async () => {
     const { notify, logs } = setup({ raise: vi.fn(async () => { throw new Error("db down postgres://secret@host/db"); }) });
     await expect(notify(ctx, [draft()])).resolves.toBeUndefined();
