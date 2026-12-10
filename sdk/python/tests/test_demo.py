@@ -128,7 +128,9 @@ class TestCli(unittest.TestCase):
             self.assertIn("nothing was sent", text)
             with open(path, encoding="utf-8") as f:
                 lines = [json.loads(line) for line in f]
-            self.assertEqual(len(lines), 2 * 5 + 4 + (2 * demo.LOOP_REPEATS + 1))  # 2 normal runs; failing run (agent, order, pay, llm); loop run (agent + search and llm per repeat)
+            # 2 normal runs; failing run (agent, order, pay, llm); loop run stopped by Guard (agent, a search and an llm call for each of the
+            # allowed repeats, and the guard.stopped event)
+            self.assertEqual(len(lines), 2 * 5 + 4 + (2 * demo.GUARD_MAX_REPEATS + 2))
             self.assertTrue(all("event_id" in e for e in lines))
 
     def test_without_configuration_it_explains_and_exits_2(self):

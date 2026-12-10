@@ -82,7 +82,7 @@ describe("POST /api/ingest: success", () => {
     const handler = build();
     const r = await handler(post({ events: [ev({ model: "claude-sonnet-5-5", input_tokens: 1000, output_tokens: 500 }), ev()] }));
     expect(r.status).toBe(202);
-    expect(await body(r)).toEqual({ accepted: 2, duplicates: 0, rejected: [], guard: { status: "ok", exceeded: [] }, flush_hint_ms: 10_000 });
+    expect(await body(r)).toEqual({ accepted: 2, duplicates: 0, rejected: [], guard: { status: "ok", exceeded: [], ttl_s: 60 }, flush_hint_ms: 10_000 });
     expect(r.headers.get("cache-control")).toBe("private, no-store");
     const rows = persisted[0]!.rows as Array<{ costMicro: number | null }>;
     expect(rows.map((x) => x.costMicro)).toEqual([2000 + 5000, null]);

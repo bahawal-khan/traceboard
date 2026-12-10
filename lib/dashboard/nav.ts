@@ -8,5 +8,6 @@ export const PROJECT_NAV_ITEMS: readonly NavItem[] = [
   { segment: "", label: "Overview" },
   { segment: "traces", label: "Traces" },
   { segment: "threads", label: "Threads" },
+  { segment: "guard", label: "Guard" },
   { segment: "keys", label: "API keys" },
 ];

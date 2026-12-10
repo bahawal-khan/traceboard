@@ -1,6 +1,9 @@
 import { isConnectionError } from "@/lib/errors/connection";
 import { MissingPartitionError, type EventStore } from "@/lib/events/store";
-import { budgetVerdict } from "@/lib/guard/verdict";
+import { alertsFromEvents, alertsFromVerdict } from "@/lib/guard/alerts";
+import type { VerdictMemory } from "@/lib/guard/memory";
+import type { AlertNotifier } from "@/lib/guard/notify";
+import { budgetVerdict, guardVerdict, type GuardResponse } from "@/lib/guard/verdict";
 import type { ApiKeyAuthOutcome } from "@/lib/http/api-key-request";
 import { json } from "@/lib/http/respond";
 import { logger, type Logger } from "@/lib/logger";
@@ -23,6 +26,10 @@ export interface IngestDeps {
   touchKey: (ctx: ApiKeyCtx) => Promise<boolean>;
   /** Schedules work after the response is sent (Next `after`). */
   afterResponse: (work: () => Promise<void>) => void;
+  /** Remembers the last budget block per project so a duplicate-only batch cannot lift it (lib/guard/memory.ts). */
+  verdictMemory?: VerdictMemory;
+  /** Raises and delivers alerts (budget exceeded, Guard stops). Runs after the response; absent in tests that do not need it. */
+  notify?: AlertNotifier;
   now?: () => number;
   random?: () => number;
   limits?: BodyLimits;
@@ -42,6 +49,7 @@ const DEFAULT_LIMITS: BodyLimits = {
  *  413 payload_too_large | 415 unsupported | 400 invalid_json | 422 invalid_request (schema)
  *  503 service_unavailable (database unreachable or a missing events partition) | 500 internal
  *  202 { accepted, duplicates, rejected: [{event_id, reason}], guard, flush_hint_ms }
+ *      guard = { status: ok|alert|block, exceeded, ttl_s, reason?, until? } (lib/guard/verdict.ts)
  * Rejected events (ts outside now +/- 24h) are final: the SDK must not resend them.
  */
 export function createIngestHandler(deps: IngestDeps) {
@@ -91,14 +99,20 @@ export function createIngestHandler(deps: IngestDeps) {
 
       let inserted = 0;
       let contentDropped = 0;
-      let verdict = budgetVerdict([]);
+      let verdict: GuardResponse = guardVerdict([], { killSwitch: false });
       let signals = null;
       if (accepted.length > 0) {
         const result = await deps.store.persist(ctx, accepted);
         inserted = result.inserted;
         contentDropped = result.contentDropped;
         signals = result.signals;
-        verdict = budgetVerdict(result.budgets);
+        const fresh = guardVerdict(result.budgets, { killSwitch: result.signals?.killSwitch === true });
+        verdict = deps.verdictMemory ? deps.verdictMemory.merge(projectId, fresh) : fresh;
+        const drafts = [...alertsFromVerdict(budgetVerdict(result.budgets)), ...alertsFromEvents(accepted)];
+        if (deps.notify && drafts.length > 0) {
+          const notify = deps.notify;
+          deps.afterResponse(() => notify(ctx, drafts));
+        }
         if (result.usage) deps.quota.record(projectId, result.usage);
         deps.afterResponse(async () => {
           if (!(await deps.touchKey(ctx))) log.warn("last_used_at update failed", { projectId });

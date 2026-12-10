@@ -32,6 +32,8 @@ export interface ProjectSignals {
   lastViewedAt: Date | null;
   /** app_state `conserve` flag (free-tier protection); false when unset. */
   conserve: boolean;
+  /** `project_guard.kill_switch`; absent or false when the owner never set it. Read in the same statement as everything else. */
+  killSwitch?: boolean;
 }
 
 export interface PersistResult {

@@ -261,7 +261,7 @@ describe("static checks", () => {
   const sources = ["components/dashboard/threads-view.tsx", "lib/dashboard/threads-view.ts", "lib/dashboard/thread-fixtures.ts", "app/dashboard/projects/[id]/threads/page.tsx"];
 
   it("the Threads tab sits after Traces and before API keys, and its page exists", () => {
-    expect(PROJECT_NAV_ITEMS.map((i) => i.segment)).toEqual(["", "traces", "threads", "keys"]);
+    expect(PROJECT_NAV_ITEMS.map((i) => i.segment)).toEqual(["", "traces", "threads", "guard", "keys"]);
     expect(PROJECT_NAV_ITEMS[2]).toEqual({ segment: "threads", label: "Threads" });
   });
   it("the page gets data only from getProject and listThreadsTolerant with a session context, validates every parameter, and shares the one not-found page", () => {

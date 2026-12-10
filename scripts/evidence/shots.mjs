@@ -44,7 +44,9 @@ const browser = await chromium.launch(launchOptions(true));
 async function firstDetailPath(listPath, hrefPart) {
   const context = await browser.newContext({ storageState: auth, viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
-  await page.goto(base + listPath, { waitUntil: "load" });
+  const t0 = Date.now();
+  await page.goto(base + listPath, { waitUntil: "load", timeout: 120_000 }); // same patience as the main loop: a slow link to the database must not stop the run
+  console.log(`  ${listPath} loaded in ${Date.now() - t0} ms (looking for a detail link)`);
   await sleep(800);
   // The list's own links carry a query (?range=...): keep only the path, and skip the list itself and its pager links.
   const href = await page.evaluate((part) => {

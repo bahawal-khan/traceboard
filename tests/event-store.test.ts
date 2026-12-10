@@ -55,7 +55,7 @@ describe("PgEventStore (statement shape; no database)", () => {
     expect(r).toEqual({
       inserted: 3,
       contentStored: 0, contentDropped: 0,
-      signals: { lastViewedAt: null, conserve: false },
+      signals: { lastViewedAt: null, conserve: false, killSwitch: false },
       usage: { events: 10, requests: 2, costMicro: 500 },
       budgets: [{ budgetId: "44444444-4444-4444-8444-444444444444", scope: "project", period: "day", limitUsd: "5", action: "block", periodKey: "2026-11-20", spentMicro: 123456 }],
     });
@@ -78,7 +78,7 @@ describe("PgEventStore (statement shape; no database)", () => {
 
   it("the ingest statement's WITH list is well ordered: every CTE reads only earlier CTEs or known tables (P2.11c1 regression)", async () => {
     await new PgEventStore().persist(ctx(), [ev()]);
-    const { names, problems } = checkCteOrder(seen[1]!.text, ["events", "projects", "budgets", "app_state", "metrics_minute", "metrics_hourly", "usage_daily", "event_content", "budget_usage"]);
+    const { names, problems } = checkCteOrder(seen[1]!.text, ["events", "projects", "budgets", "app_state", "metrics_minute", "metrics_hourly", "usage_daily", "event_content", "budget_usage", "project_guard"]);
     expect(problems).toEqual([]);
     // c (content insert) must come before u (usage_daily upsert, which counts c's rows) and the final select.
     expect(names).toEqual(["src", "ins", "ev", "m", "h", "cw", "c", "u", "bk", "bu"]);

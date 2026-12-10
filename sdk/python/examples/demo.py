@@ -11,8 +11,8 @@ What it sends (all through the real SDK wrappers, against simulated OpenAI and A
   * normal runs: an agent span with a retrieval step, a streamed OpenAI call and an Anthropic call (with prompt caching),
     a tool call, and a conversation thread id
   * one run where a tool fails (status "error", the error text is redacted before it leaves the process)
-  * one run where the agent LOOPS: it repeats the same tool call with identical arguments, which is exactly the
-    pattern the Guard feature stops (the identical `args_hash` values are what it detects)
+  * one run where the agent LOOPS: it repeats the same tool call with identical arguments. Guard (on by default here,
+    `--no-guard` turns it off) stops it on the 4th identical call and sends a `guard.stopped` event, which raises an alert
 Prompts are never sent, only hashes. Nothing here calls a real LLM API.
 """
 from __future__ import annotations
@@ -28,11 +28,12 @@ from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from llm_monitor import Monitor, observe, set_default_monitor, span, trace  # noqa: E402
+from llm_monitor import GuardBlocked, GuardConfig, Monitor, observe, set_default_monitor, span, trace  # noqa: E402
 from llm_monitor.integrations.anthropic import instrument_anthropic  # noqa: E402
 from llm_monitor.integrations.openai import instrument_openai  # noqa: E402
 
 LOOP_REPEATS = 6
+GUARD_MAX_REPEATS = 3  # the demo's Guard allows the same tool call with the same arguments 3 times in one run
 REQUEST_TIMEOUT_S = 30.0  # per request to the server (SDK default 5 s); the SDK accepts up to 60
 FLUSH_WAIT_S = 40.0  # how long the demo waits for the queue to drain at the end
 
@@ -141,11 +142,16 @@ def run_demo(mon: Any, runs: int = 12, seed: int = 7, realtime: bool = False) ->
             pass  # the agent recovers; the failed tool call is already recorded
         a["openai"].chat.completions.create(model="gpt-4o-mini", messages=messages)
 
-    with trace("support-agent (looping)", kind="agent", monitor=mon, thread_id="demo-conv-loop"):
-        for _ in range(LOOP_REPEATS):  # the same call, again and again: Guard's loop detector keys on identical args_hash
-            a["search"]("refund policy")
-            a["openai"].chat.completions.create(model="gpt-4o-mini", messages=messages)
-    return {"normal_runs": runs, "failing_runs": 1, "looping_runs": 1}
+    stopped = 0
+    try:
+        with trace("support-agent (looping)", kind="agent", monitor=mon, thread_id="demo-conv-loop"):
+            for _ in range(LOOP_REPEATS):  # the same call, again and again: Guard's loop detector keys on identical args_hash
+                a["search"]("refund policy")
+                a["openai"].chat.completions.create(model="gpt-4o-mini", messages=messages)
+    except GuardBlocked as stop:  # only with Guard on: the run is cut short, the rest of the loop never happens
+        stopped = 1
+        print("Guard stopped the looping run: %s" % stop.detail)
+    return {"normal_runs": runs, "failing_runs": 1, "looping_runs": 1, "guard_stopped": stopped}
 
 
 class _PrintTransport(object):
@@ -165,16 +171,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--runs", type=int, default=12, help="normal agent runs (default 12)")
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--realtime", action="store_true", help="sleep for realistic latencies")
+    p.add_argument("--no-guard", action="store_true", help="do not stop the looping run (Guard is on by default: max_repeats=%d)" % GUARD_MAX_REPEATS)
     p.add_argument("--dry-run", action="store_true", help="no key or network: print what would be sent")
     p.add_argument("--out", help="with --dry-run: also write the events to this JSON-lines file")
     args = p.parse_args(argv)
 
     transport = _PrintTransport() if args.dry_run else None
+    guard = None if args.no_guard else GuardConfig(max_repeats=GUARD_MAX_REPEATS)
     if args.dry_run:
-        mon = Monitor("lm_" + "D" * 43, "https://dry-run.invalid", transport=transport)
+        mon = Monitor("lm_" + "D" * 43, "https://dry-run.invalid", transport=transport, guard=guard)
     else:
         # A generous request timeout (the SDK default is 5 s) so the demo also works on a slow machine or a cold server.
-        mon = Monitor(timeout_s=REQUEST_TIMEOUT_S)
+        mon = Monitor(timeout_s=REQUEST_TIMEOUT_S, guard=guard)
         if not mon.enabled:
             print("LLM Monitor is not configured (%s)." % mon.config_error)
             print("Set LLM_MONITOR_API_KEY and LLM_MONITOR_URL, or try --dry-run.")
@@ -183,7 +191,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     done = run_demo(mon, runs=max(0, args.runs), seed=args.seed, realtime=args.realtime)
     flushed = mon.flush(FLUSH_WAIT_S)  # must outlast one request, or a slow server would read as "events still queued"
     stats = mon.stats
-    print("agent runs: %(normal_runs)d normal, %(failing_runs)d with a failing tool, %(looping_runs)d looping" % done)
+    print("agent runs: %(normal_runs)d normal, %(failing_runs)d with a failing tool, %(looping_runs)d looping" % done + (" (stopped by Guard)" if done["guard_stopped"] else ""))
     print("events tracked: %d, sent: %s, dropped: %d, rejected: %d" % (stats.get("events_tracked", 0), stats.get("events_sent", "?"), stats.get("events_dropped_queue_full", 0), stats.get("events_rejected", 0)))
     if args.dry_run and transport is not None:
         kinds: Dict[str, int] = {}

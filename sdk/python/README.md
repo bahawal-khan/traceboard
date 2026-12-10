@@ -66,6 +66,34 @@ If nothing shows up: `mon.stats` (counters), `mon.config_error` (why the SDK dis
 * The API key is only sent over https (plain http only to localhost), redirects are never followed, and the key is
   never printed in `repr()`, logs or error labels.
 
+## Guard
+
+```python
+from llm_monitor import Monitor, GuardConfig, GuardBlocked, trace
+
+mon = Monitor(guard=GuardConfig(max_repeats=3, max_steps=50, max_seconds=120,
+                                max_trace_usd=0.50, prices={"gpt-4o-mini": (0.15, 0.60)}))  # USD per 1M input / output tokens
+try:
+    with trace("agent"):
+        ...                              # the 4th identical tool call, the 51st step, ... raises GuardBlocked
+except GuardBlocked as stop:
+    print(stop.reason, stop.detail)      # loop | steps | depth | time | budget | budget_unknown | server
+```
+
+- Checked before the step runs: `@observe` / `span` of kind `tool`, `retrieval` or `llm`, and calls through the instrumented
+  OpenAI and Anthropic clients. Limits are per trace except `max_process_usd` and `max_day_usd`. Every option is optional.
+- Spend is an estimate from token counts and the `prices` you pass (a dated model name uses the longest matching price key).
+  A model without a price counts as 0, unless `strict_budget=True`: then, while a local budget is set, a call to a model
+  without a price is refused with `budget_unknown`. Strict mode concerns the local limits only.
+- The server's verdict (project budget set to block, per-run budget, kill switch) comes back with every flush and also stops
+  guarded calls, until it expires (the response's `ttl_s`, never more than 5 minutes). `honour_server=False` ignores it.
+- `GuardBlocked` is the only exception the SDK raises into your application. A wrong option raises `ValueError` when the
+  Monitor is created, on purpose. If the platform cannot be reached, nothing is blocked because of it (fail open).
+- Every stop sends one `guard.stopped` event per (trace, reason); the dashboard raises an alert from it.
+- Limits: the checks run in the process that owns the Monitor (a forked child starts with fresh counters); a server verdict is
+  learned with the next flush, so a few calls can slip through until then.
+- `python examples/demo.py` runs a looping agent with Guard on (`--no-guard` turns it off).
+
 ## Development
 
 ```bash

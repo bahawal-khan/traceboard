@@ -48,7 +48,9 @@ export const envSchema = z.object({
   DEMO_SOURCE: z.enum(["static", "db"]).default("static"),
   NEON_API_KEY: optionalString,
   PORTFOLIO_ORIGIN: optionalString,
-  RESEND_API_KEY: optionalString, // optional; not enabled by the owner
+  RESEND_API_KEY: optionalString, // optional; alert emails are off unless it is set (lib/guard/email.ts)
+  /** From address for alert emails, `Name <a@b.c>` or `a@b.c`; Resend's test sender when unset. */
+  ALERT_EMAIL_FROM: optionalString,
 });
 
 export type Env = z.infer<typeof envSchema>;
