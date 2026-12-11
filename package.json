@@ -61,8 +61,8 @@
     "@vitest/coverage-v8": "^4.1.12",
     "drizzle-kit": "0.31.11",
     "eslint": "^9",
-    "eslint-config-next": "16.4.6",
-    "shadcn": "^4.23.0",
+    "eslint-config-next": "16.5.1",
+    "shadcn": "^4.24.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^5",
     "vitest": "^4.1.12"
