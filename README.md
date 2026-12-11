@@ -4,8 +4,7 @@ Open-source LLM observability and evaluation: live traces, cost and latency, age
 It is built to fit the free tiers of Vercel (Hobby) and Neon (Free), with nothing else to run.
 
 **Status: under active development.** Working today: accounts and projects, API keys, the ingest API, the OTLP endpoint,
-the Python SDK, retention and storage protection (a daily job), and the security model below. Not built yet: datasets and
-experiments, judges. Numbers in this README are measured unless it
+the Python SDK, retention and storage protection (a daily job), and the security model below. Evaluation core (datasets, evaluators, LLM judge, experiments, online sampled evals, CLI) is built; trust statistics, replay and the Pareto view are not yet. Numbers in this README are measured unless it
 says otherwise; anything not measured is not stated.
 
 ## Send data in 2 minutes
@@ -78,6 +77,28 @@ exporter (1.45.2): its protobuf request is decoded and stored as sent. The Pytho
   are `4xx`.
 
 A runnable check with the real exporter: `sdk/python/examples/otlp_demo.py`.
+
+## Evaluation
+
+Datasets (from traces or CSV), evaluators, experiments and online sampled evals, all per project and isolated like traces.
+
+- **Evaluators** are versioned and immutable: code checks (exact, contains, regex, JSON schema, latency, cost, tool calls) and an LLM judge with a rubric. Code evaluators cost nothing.
+- **Judge keys are yours** (OpenAI or Anthropic). They are encrypted with AES-256-GCM, bound to the project and provider, shown as the last four characters only, and never written to logs or responses. A built-in `mock` provider exists for tests; it is not a quality signal.
+- **Budgets are enforced**: every experiment has a budget (at most $2) and a per-project daily cap ($5); spend is reserved before each chunk and the run stops with a clear code when it would be exceeded. Re-running resumes only unscored units, so nothing is scored or paid for twice.
+- **Cascade judging** can use a cheap judge first and escalate only disagreements or boundary scores to a strong one.
+- **Judge inputs are treated as data**: per-call delimiters, strict JSON output, one retry, and a flag lowering confidence when output looks injected.
+- **Work queue**: Postgres `jobs` drained by the daily cron, by a signed self-kick after a run starts, and by the manual sweep button. On the Hobby plan online evals therefore only run when one of these happens.
+
+CLI (Python SDK, standard library only):
+
+```bash
+llm-monitor eval run --dataset my-set --target ./app.py:answer --evaluators exact,judge \
+  --baseline main-baseline --budget 1 --fail-under judge=0.8
+```
+
+It runs your function locally, submits the outputs, waits for scoring and prints means, pass rates and deltas against the baseline; it exits 1 on a failed run or a missed threshold (usable in CI).
+
+Measured in CI: a 1,000-item experiment (code evaluator plus mock judge) completes through the real queue, and a crash mid-run resumes without double scoring.
 
 ## Ingest API
 

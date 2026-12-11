@@ -34,3 +34,19 @@ export class InvalidCursorError extends Error {
     this.name = "InvalidCursorError";
   }
 }
+
+/** The request is fine but conflicts with what exists (a name already taken). Routes answer 409. */
+export class ConflictError extends Error {
+  constructor(public readonly code: string) {
+    super(`conflict: ${code}`);
+    this.name = "ConflictError";
+  }
+}
+
+/** A well-formed request that cannot be carried out (no provider key, unpriced judge model). `code` is a short, fixed, client-safe string. Routes answer 422. */
+export class UnprocessableError extends Error {
+  constructor(public readonly code: string) {
+    super(`unprocessable: ${code}`);
+    this.name = "UnprocessableError";
+  }
+}

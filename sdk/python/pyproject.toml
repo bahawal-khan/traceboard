@@ -22,6 +22,9 @@ classifiers = [
   "Typing :: Typed",
 ]
 
+[project.scripts]
+llm-monitor = "llm_monitor.cli:main"
+
 [project.optional-dependencies]
 # The test suite is plain unittest (standard library); pytest is only a nicer runner for it.
 dev = ["pytest>=7"]

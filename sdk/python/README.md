@@ -147,3 +147,16 @@ client = instrument_anthropic(Anthropic(), mon)      # also AsyncAnthropic; crea
 ```
 
 Anthropic reports `input_tokens` without cached tokens; the event carries the total prompt (`input + cache_read + cache_creation`) with `cache_read` as `cached_tokens`, which is what the platform's cost model expects. For `messages.stream()`, time to first token is recorded when you iterate the stream object (not `text_stream`); tokens and latency are always recorded.
+
+## Command line: `llm-monitor eval run`
+
+Installed with the package. Needs an API key with the `eval` scope (`LLM_MONITOR_API_KEY`, `LLM_MONITOR_URL`).
+
+```bash
+llm-monitor eval run --dataset NAME --target ./app.py:function --evaluators a,b \
+  [--baseline EXPERIMENT] [--budget USD] [--fail-under evaluator=0.8] [--timeout SECONDS]
+```
+
+`function(input)` is called once per dataset item; its return value (any JSON value) is the output that gets scored. An exception
+in your function becomes an error row (only the exception class name is sent). Exit code 0 = completed and thresholds met,
+1 = failed, cancelled or a threshold missed, 2 = usage or connection problem.

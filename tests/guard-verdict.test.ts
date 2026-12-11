@@ -104,7 +104,7 @@ describe("VerdictMemory", () => {
   });
 
   it("an alert answer is replaced by the remembered block too", () => {
-    const m = new VerdictMemory();
+    const m = new VerdictMemory(() => Date.parse("2026-12-10T12:00:00Z")); // fixed clock: the fixture's period ends 2026-12-11
     m.merge("p", block());
     expect(m.merge("p", guardVerdict([row({ budgetId: "b9", action: "alert" })], { killSwitch: false })).status).toBe("block");
   });

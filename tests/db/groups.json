@@ -41,5 +41,8 @@
   ],
   "quota-status": [
     "quota-status"
+  ],
+  "eval": [
+    "eval"
   ]
 }
