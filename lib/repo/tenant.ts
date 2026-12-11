@@ -37,7 +37,16 @@ export interface DemoCtx extends CtxBase {
   readonly ownerId: null;
   readonly readOnly: true;
 }
-export type TenantCtx = SessionCtx | ApiKeyCtx | DemoCtx;
+/**
+ * Background work (lib/jobs): scoped to the ONE project of a job that was just claimed from the queue. Issued only by
+ * ctxForJob in lib/repo/ctx.ts, which the drain calls with the project id of the claimed row, never with caller input.
+ */
+export interface JobCtx extends CtxBase {
+  readonly kind: "job";
+  readonly ownerId: null;
+  readonly readOnly: false;
+}
+export type TenantCtx = SessionCtx | ApiKeyCtx | DemoCtx | JobCtx;
 
 type Fields<T> = Omit<T, typeof brand>;
 

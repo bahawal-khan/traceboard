@@ -2,7 +2,7 @@ import { auth } from "@clerk/nextjs/server";
 import { getSql } from "@/lib/db/client";
 import { hashApiKey, looksLikeApiKey } from "@/lib/api-key";
 import { retryOnConnectionError } from "@/lib/errors/connection";
-import { issueCtx, runScoped, type ApiKeyCtx, type DemoCtx, type SessionCtx } from "./tenant";
+import { issueCtx, runScoped, type ApiKeyCtx, type DemoCtx, type JobCtx, type SessionCtx } from "./tenant";
 
 /** Owner id of the synthetic demo project. Clerk user ids never look like this. */
 export const DEMO_OWNER_ID = "system:demo";
@@ -57,4 +57,12 @@ export async function ctxDemo(): Promise<DemoCtx> {
     projectIds: rows.map((r) => r.id as string),
     readOnly: true,
   });
+}
+
+/**
+ * Context for background work on ONE project, from the project id of a job row that the drain has just claimed
+ * (lib/jobs/drain.ts). Never call this with a value that came from a request.
+ */
+export function ctxForJob(project: string): JobCtx {
+  return issueCtx<JobCtx>({ kind: "job", ownerId: null, projectIds: [project], readOnly: false });
 }

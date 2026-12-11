@@ -383,8 +383,9 @@ run("daily job functions (database)", () => {
 
     it("the maintenance policies exist for the migrator role only, never for app_rw or PUBLIC", async () => {
       const rows = await sql`select tablename, policyname, cmd, roles::text as roles from pg_policies where policyname like 'maintenance_%' order by 1, 2`;
-      expect(rows.filter((r) => r.cmd === "SELECT").map((r) => r.tablename).sort()).toEqual(["budget_usage", "budgets", "event_content", "events", "metrics_hourly", "metrics_minute", "usage_daily"]);
-      expect(rows.filter((r) => r.cmd === "DELETE").map((r) => r.tablename).sort()).toEqual(["budget_usage", "event_content", "metrics_hourly", "metrics_minute", "usage_daily"]);
+      expect(rows.filter((r) => r.cmd === "SELECT").map((r) => r.tablename).sort()).toEqual(["budget_usage", "budgets", "event_content", "events", "jobs", "metrics_hourly", "metrics_minute", "online_evals", "usage_daily"]);
+      expect(rows.filter((r) => r.cmd === "UPDATE").map((r) => r.tablename)).toEqual(["jobs"]);
+      expect(rows.filter((r) => r.cmd === "DELETE").map((r) => r.tablename).sort()).toEqual(["budget_usage", "event_content", "jobs", "metrics_hourly", "metrics_minute", "usage_daily"]);
       for (const r of rows) expect(r.roles, `${r.tablename}.${r.policyname}`).toBe("{migrator}");
     });
 

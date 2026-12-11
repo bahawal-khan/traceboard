@@ -80,7 +80,11 @@ export const providerKeys = pgTable(
     createdAt: createdAt(),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
   },
-  (t) => [index("provider_keys_project_idx").on(t.projectId)],
+  (t) => [
+    index("provider_keys_project_idx").on(t.projectId),
+    // One live key per provider and project; revoking frees the slot.
+    uniqueIndex("provider_keys_active_idx").on(t.projectId, t.provider).where(sql`${t.revokedAt} is null`),
+  ],
 );
 
 /** Global price list: read-only for the app role. */
@@ -185,10 +189,16 @@ export const jobs = pgTable(
     attempts: integer("attempts").notNull().default(0),
     runAfter: timestamp("run_after", { withTimezone: true }).notNull().defaultNow(),
     lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    /** Idempotent enqueue: one live job per (project, key), e.g. a sweep that was already queued. */
+    dedupeKey: text("dedupe_key"),
+    /** Last failure, a short code (never provider text, keys or content). */
+    lastError: text("last_error"),
     createdAt: createdAt(),
   },
   (t) => [
     index("jobs_project_idx").on(t.projectId),
+    uniqueIndex("jobs_dedupe_idx").on(t.projectId, t.dedupeKey).where(sql`${t.dedupeKey} is not null and ${t.status} in ('queued','running')`),
+    index("jobs_finished_idx").on(t.status, t.createdAt),
     index("jobs_claim").on(t.status, t.runAfter),
     check("jobs_status_check", sql`${t.status} in ('queued','running','done','failed')`),
   ],
